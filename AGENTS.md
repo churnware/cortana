@@ -21,4 +21,7 @@ APIs, emulating tool calling through a prompt protocol.
   `src/browser` (Copilot driver), `src/api` (OpenAI / Anthropic adapters), `src/server.ts`.
 - All Copilot DOM selectors live in `src/browser/selectors.ts`; update them there when the
   Copilot UI changes, then run `bun run src/index.ts doctor`.
-- `.cortana/` holds the persistent browser profile (signed-in session). Never commit it.
+- `~/.cortana/` (or `$CORTANA_HOME`) holds the browser profile and saved session cookies. Never commit
+  or print its contents; the probe logs there contain access tokens.
+- `CORTANA_DEBUG=1` dumps every prompt/reply to `~/.cortana/debug/` - the first thing to check when
+  Copilot misbehaves.

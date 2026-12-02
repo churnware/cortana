@@ -71,6 +71,7 @@ ANTHROPIC_BASE_URL=http://127.0.0.1:4141 ANTHROPIC_AUTH_TOKEN=cortana ANTHROPIC_
 | `CORTANA_API_KEY` | unset | require this key (`x-api-key` or bearer) |
 | `CORTANA_HOME` | `~/.cortana` | profile and session |
 | `CORTANA_CHANNEL` | `msedge` | `msedge`, `chrome` or `chromium` |
+| `CORTANA_DEBUG` | unset | dump prompts and replies to `~/.cortana/debug` |
 
 ## Limits
 
@@ -79,6 +80,7 @@ ANTHROPIC_BASE_URL=http://127.0.0.1:4141 ANTHROPIC_AUTH_TOKEN=cortana ANTHROPIC_
 - Each request starts a fresh Copilot chat with the whole transcript; long histories are trimmed.
 - Images and documents in requests are replaced with a placeholder.
 - Token counts are estimates.
+- Copilot's safety filter can refuse a turn; the refusal is returned as plain assistant text.
 
 ## Development
 
@@ -86,5 +88,5 @@ ANTHROPIC_BASE_URL=http://127.0.0.1:4141 ANTHROPIC_AUTH_TOKEN=cortana ANTHROPIC_
 bun test
 ```
 
-UI hooks live in `src/browser/selectors.ts`; `scripts/probe.ts` records the Copilot page for
-re-discovery when the UI changes.
+UI hooks live in `src/browser/selectors.ts`. When the Copilot UI changes, run `scripts/probe.ts`
+to record the page again, and use `scripts/limit.ts` to re-check how much text Copilot accepts.
