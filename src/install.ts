@@ -1,0 +1,208 @@
+/**
+ * Permanent client integrations: `cortana install <target>` writes a cortana entry into a client's
+ * own config so its model picker lists cortana's models without going through `cortana launch`.
+ *
+ * Every edit goes through jsonc-parser, so comments and formatting in the user's files survive.
+ * Only the cortana entry is ever touched. Installed entries are refreshed whenever the model list
+ * changes (see refreshInstalls), keeping the base URL and key they were installed with.
+ */
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { dirname, join } from "node:path";
+import { applyEdits, modify, parse, type ModificationOptions } from "jsonc-parser";
+import type { ListedModel } from "./core/models.ts";
+
+const FORMAT: ModificationOptions = { formattingOptions: { insertSpaces: true, tabSize: 2, eol: "\n" } };
+
+/** The name every cortana entry carries, in OpenCode's provider map and VS Code's provider list. */
+export const ENTRY = "cortana";
+
+const edit = (text: string, path: (string | number)[], value: unknown, isArrayInsertion = false) =>
+  applyEdits(text, modify(text, path, value, { ...FORMAT, isArrayInsertion }));
+
+const parseJsonc = (text: string): unknown => parse(text, [], { allowTrailingComma: true });
+
+// ---------------------------------------------------------------- OpenCode
+
+/** OpenCode's `provider.cortana` block, over the OpenAI-compatible API. */
+export function opencodeProvider(models: ListedModel[], base: string, apiKey: string) {
+  return {
+    npm: "@ai-sdk/openai-compatible",
+    name: "cortana",
+    options: { baseURL: `${base}/v1`, apiKey },
+    models: opencodeModels(models),
+  };
+}
+
+const opencodeModels = (models: ListedModel[]) =>
+  Object.fromEntries(models.map((m) => [m.id, { name: m.name, tool_call: true, attachment: true }]));
+
+export function opencodeInstalled(text: string): boolean {
+  const doc = parseJsonc(text) as { provider?: Record<string, unknown> } | undefined;
+  return !!doc?.provider?.[ENTRY];
+}
+
+export const opencodeUpsert = (text: string, provider: unknown) => edit(text || "{}", ["provider", ENTRY], provider);
+export const opencodeRemove = (text: string) => (opencodeInstalled(text) ? edit(text, ["provider", ENTRY], undefined) : text);
+/** Rewrite only the model list of an installed entry. */
+export const opencodeRefresh = (text: string, models: ListedModel[]) =>
+  opencodeInstalled(text) ? edit(text, ["provider", ENTRY, "models"], opencodeModels(models)) : text;
+
+// ---------------------------------------------------------------- VS Code
+
+interface VscodeProvider {
+  name?: string;
+  vendor?: string;
+  models?: { url?: string }[];
+}
+
+/** VS Code's Custom Endpoint provider over the Anthropic Messages API (chatLanguageModels.json). */
+export function vscodeProvider(models: ListedModel[], base: string, apiKey: string) {
+  return { name: ENTRY, vendor: "customendpoint", apiKey, apiType: "messages", models: vscodeModels(models, `${base}/v1/messages`) };
+}
+
+const vscodeModels = (models: ListedModel[], url: string) =>
+  models.map((m) => ({
+    id: m.id,
+    name: m.name,
+    url,
+    toolCalling: true,
+    vision: true,
+    maxInputTokens: 128_000,
+    maxOutputTokens: 16_000,
+    supportsReasoningEffort: ["low", "medium", "high"],
+    reasoningEffortFormat: "messages",
+  }));
+
+/** Index of the cortana entry in a chatLanguageModels.json array, or -1. */
+export function vscodeIndex(text: string): number {
+  const doc = parseJsonc(text);
+  if (!Array.isArray(doc)) return -1;
+  return (doc as VscodeProvider[]).findIndex((p) => p?.vendor === "customendpoint" && p?.name === ENTRY);
+}
+
+export function vscodeUpsert(text: string, provider: unknown): string {
+  const src = text.trim() ? text : "[]";
+  if (!Array.isArray(parseJsonc(src))) throw new Error("expected a JSON array of model providers");
+  const i = vscodeIndex(src);
+  return i >= 0 ? edit(src, [i], provider) : edit(src, [-1], provider, true);
+}
+
+export function vscodeRemove(text: string): string {
+  const i = vscodeIndex(text);
+  return i >= 0 ? edit(text, [i], undefined) : text;
+}
+
+export function vscodeRefresh(text: string, models: ListedModel[]): string {
+  const i = vscodeIndex(text);
+  if (i < 0) return text;
+  const entry = (parseJsonc(text) as VscodeProvider[])[i]!;
+  const url = entry.models?.find((m) => m?.url)?.url;
+  return url ? edit(text, [i, "models"], vscodeModels(models, url)) : text;
+}
+
+/** VS Code settings.json: is BYOK enabled for the Copilot agent harness? */
+export const BYOK_SETTING = "chat.agentHost.byokModels.enabled";
+export const byokEnabled = (settings: string) => (parseJsonc(settings) as Record<string, unknown> | undefined)?.[BYOK_SETTING] === true;
+export const enableByok = (settings: string) => edit(settings.trim() ? settings : "{}", [BYOK_SETTING], true);
+
+// ---------------------------------------------------------------- targets
+
+export interface Target {
+  about: string;
+  /** Config files this target writes to; empty when the client isn't set up on this machine. */
+  files(): string[];
+  installed(text: string): boolean;
+  upsert(text: string, models: ListedModel[], base: string, keyed: boolean): string;
+  remove(text: string): string;
+  refresh(text: string, models: ListedModel[]): string;
+}
+
+const xdgConfig = () => process.env.XDG_CONFIG_HOME || join(homedir(), ".config");
+
+/** OpenCode's global config: $OPENCODE_CONFIG, else the first of its config files that exists. */
+export function opencodeConfigFile(): string {
+  if (process.env.OPENCODE_CONFIG) return process.env.OPENCODE_CONFIG;
+  const dir = join(xdgConfig(), "opencode");
+  const names = ["opencode.json", "opencode.jsonc", "config.json"];
+  return names.map((n) => join(dir, n)).find(existsSync) ?? join(dir, names[0]!);
+}
+
+/** The User folder of every VS Code flavour installed here. */
+export function vscodeUserDirs(): string[] {
+  const root =
+    process.platform === "win32"
+      ? process.env.APPDATA || join(homedir(), "AppData", "Roaming")
+      : process.platform === "darwin"
+        ? join(homedir(), "Library", "Application Support")
+        : xdgConfig();
+  return ["Code", "Code - Insiders", "VSCodium"].map((f) => join(root, f, "User")).filter(existsSync);
+}
+
+export const TARGETS: Record<string, Target> = {
+  opencode: {
+    about: "OpenCode's model picker, via the OpenAI API",
+    files: () => {
+      const f = opencodeConfigFile();
+      return existsSync(dirname(f)) || Bun.which("opencode") ? [f] : [];
+    },
+    installed: opencodeInstalled,
+    // OpenCode expands {env:…}, so a gateway key stays out of the file.
+    upsert: (text, models, base, keyed) => opencodeUpsert(text, opencodeProvider(models, base, keyed ? "{env:CORTANA_API_KEY}" : "cortana")),
+    remove: opencodeRemove,
+    refresh: opencodeRefresh,
+  },
+  vscode: {
+    about: "VS Code chat and agents, via the Anthropic API",
+    files: () => vscodeUserDirs().map((d) => join(d, "chatLanguageModels.json")),
+    installed: (text) => vscodeIndex(text) >= 0,
+    // ${input:…} makes VS Code ask for the key once and keep it in its secret storage.
+    upsert: (text, models, base, keyed) => vscodeUpsert(text, vscodeProvider(models, base, keyed ? "${input:cortanaApiKey}" : "cortana")),
+    remove: vscodeRemove,
+    refresh: vscodeRefresh,
+  },
+};
+
+const read = (file: string) => (existsSync(file) ? readFileSync(file, "utf8") : "");
+
+/** Write `next` if it differs from what's there; true when the file changed. */
+function save(file: string, before: string, next: string): boolean {
+  if (next === before) return false;
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, next.endsWith("\n") ? next : next + "\n");
+  return true;
+}
+
+export interface FileResult {
+  file: string;
+  changed: boolean;
+  error?: string;
+}
+
+function eachFile(target: Target, fn: (text: string) => string): FileResult[] {
+  return target.files().map((file) => {
+    try {
+      const before = read(file);
+      return { file, changed: save(file, before, fn(before)) };
+    } catch (e) {
+      return { file, changed: false, error: (e as Error).message };
+    }
+  });
+}
+
+export const install = (t: Target, models: ListedModel[], base: string, keyed: boolean) =>
+  eachFile(t, (text) => t.upsert(text, models, base, keyed));
+
+export const uninstall = (t: Target) => eachFile(t, (text) => (text ? t.remove(text) : text));
+
+/** Is the target installed in any of its files? */
+export const isInstalled = (t: Target) => t.files().some((f) => existsSync(f) && t.installed(read(f)));
+
+/** Bring every installed entry's model list up to date. Never throws; returns the files it rewrote. */
+export function refreshInstalls(models: ListedModel[]): string[] {
+  const changed: string[] = [];
+  for (const t of Object.values(TARGETS)) {
+    for (const r of eachFile(t, (text) => (text ? t.refresh(text, models) : text))) if (r.changed) changed.push(r.file);
+  }
+  return changed;
+}

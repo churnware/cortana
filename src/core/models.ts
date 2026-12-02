@@ -25,6 +25,36 @@ export interface ModelInfo {
 /** The id clients send to mean "whatever cortana is configured to use". */
 export const DEFAULT_MODEL_ID = "cortana";
 
+/** A model id as clients see it (/v1/models), with its display name. */
+export interface ListedModel {
+  id: string;
+  name: string;
+}
+
+/**
+ * Prefix on every model id and name clients see. The same model (e.g. GPT-6.2 Sol) is often also
+ * offered by another provider in the same picker; `ct-` keeps cortana's apart. Internally (config,
+ * cache, driver) ids stay bare; requests may use either form.
+ */
+export const MODEL_PREFIX = "ct-";
+
+/** The id clients see for a catalog id. */
+export const publicId = (id: string) => (id.startsWith(MODEL_PREFIX) ? id : MODEL_PREFIX + id);
+/** The catalog id for whatever a client or the user typed. */
+export const bareId = (id: string) => {
+  const s = id.toLowerCase();
+  return s.startsWith(MODEL_PREFIX) ? s.slice(MODEL_PREFIX.length) : s;
+};
+
+/** What clients are offered: the "cortana" alias (naming the default it stands for), then every named model. */
+export function modelList(catalog: ModelInfo[], defaultId?: string): ListedModel[] {
+  const def = defaultId ? catalog.find((m) => m.id === bareId(defaultId)) : undefined;
+  return [
+    { id: DEFAULT_MODEL_ID, name: `${MODEL_PREFIX}Copilot (${(def ?? catalog[0])?.label ?? "default"})` },
+    ...catalog.map((m) => ({ id: publicId(m.id), name: `${MODEL_PREFIX}${m.label}` })),
+  ];
+}
+
 export function slug(label: string): string {
   return label
     .toLowerCase()
@@ -66,7 +96,7 @@ export interface Resolved {
  */
 export function resolveModel(requested: string, catalog: ModelInfo[], policy: ModelPolicy = {}): Resolved {
   if (!catalog.length) return { why: "no named models offered" };
-  const byId = (id?: string) => (id ? catalog.find((m) => m.id === id.toLowerCase()) : undefined);
+  const byId = (id?: string) => (id ? catalog.find((m) => m.id === bareId(id)) : undefined);
   const explicit = byId(requested);
   if (explicit) return { model: explicit, why: "requested" };
   const def = byId(policy.model);

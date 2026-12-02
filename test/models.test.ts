@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { effortOf } from "../src/api/anthropic.ts";
 import { toCore as openaiToCore } from "../src/api/openai.ts";
 import { createEngine } from "../src/core/engine.ts";
-import { effortFromBudget, normalizeEffort, resolveModel, slug, type ModelInfo } from "../src/core/models.ts";
+import { bareId, effortFromBudget, normalizeEffort, publicId, resolveModel, slug, type ModelInfo } from "../src/core/models.ts";
 import { renderPrompt } from "../src/core/prompt.ts";
 import { MockBackend } from "./mock.ts";
 
@@ -35,6 +35,15 @@ test("effort vocabularies", () => {
 test("explicit model ids win", () => {
   expect(resolveModel("gpt-6.2-sol", CATALOG, { model: "gpt-6" }).model?.id).toBe("gpt-6.2-sol");
   expect(resolveModel("GPT-6", CATALOG).model?.id).toBe("gpt-6");
+});
+
+test("ct- ids and bare ids name the same model", () => {
+  expect(resolveModel("ct-gpt-6.2-sol", CATALOG, { model: "gpt-6" }).model?.id).toBe("gpt-6.2-sol");
+  expect(resolveModel("CT-GPT-6", CATALOG).model?.id).toBe("gpt-6");
+  expect(resolveModel("cortana", CATALOG, { model: "ct-gpt-6.2-sol" }).model?.id).toBe("gpt-6.2-sol");
+  expect(publicId("gpt-6")).toBe("ct-gpt-6");
+  expect(publicId("ct-gpt-6")).toBe("ct-gpt-6");
+  expect(bareId("ct-gpt-6")).toBe("gpt-6");
 });
 
 test("alias and unknown names use the default, else the first named model", () => {
@@ -76,6 +85,6 @@ test("engine selects the model per chat; effort never changes it; a model change
     ["gpt-6.2-sol", false],
     ["gpt-6", true],
   ]);
-  expect(engine.models().map((m) => m.id)).toEqual(["cortana", "gpt-6", "gpt-6.2-sol"]);
-  expect(engine.models()[0]!.name).toBe("Copilot (GPT-6.2 Sol)");
+  expect(engine.models().map((m) => m.id)).toEqual(["cortana", "ct-gpt-6", "ct-gpt-6.2-sol"]);
+  expect(engine.models().map((m) => m.name)).toEqual(["ct-Copilot (GPT-6.2 Sol)", "ct-GPT-6", "ct-GPT-6.2 Sol"]);
 });

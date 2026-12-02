@@ -102,6 +102,28 @@ The background gateway keeps running between launches, so later clients start in
 output goes to `~/.cortana/serve.log`. Launch uses the same `--port`/`--host` options as
 `serve`; put them before the client name.
 
+## Install
+
+`launch` wires a client in for one run. `install` adds cortana's models to a client's own model
+picker for good, next to whatever else it offers:
+
+```sh
+cortana install             # list targets
+cortana install opencode    # provider "cortana" in ~/.config/opencode/opencode.json
+cortana install vscode      # Custom Endpoint (Messages API) in VS Code's chatLanguageModels.json
+cortana uninstall vscode    # remove it again
+```
+
+Only the cortana entry is touched; comments and the rest of each file are kept. `vscode` covers
+every VS Code flavour found (Stable, Insiders, VSCodium). VS Code's Copilot agent harness lists
+these models only with `chat.agentHost.byokModels.enabled` on, which `install vscode` offers to
+set. Installed entries follow Copilot's model list on their own: whenever cortana reads a changed
+list, or you change the default, it rewrites them.
+
+An installed client doesn't start the gateway, so run `cortana serve` (or any `cortana launch`)
+first. With `CORTANA_API_KEY` set, OpenCode reads the key from that variable and VS Code asks for
+it once and keeps it in its secret storage; neither file holds the key.
+
 <details>
 <summary>Connecting manually</summary>
 
@@ -141,14 +163,16 @@ picker instead of hard-coding them:
 
 ```sh
 cortana models              # the named models Copilot offers you; ● marks the default
-cortana model gpt-6.2-sol   # set the default (saved in ~/.cortana/config.json)
-cortana serve -m gpt-6      # override for one run (or CORTANA_MODEL)
+cortana model ct-gpt-6.2-sol   # set the default (saved in ~/.cortana/config.json)
+cortana serve -m ct-gpt-6      # override for one run (or CORTANA_MODEL)
 ```
 
-Each model is an id at `/v1/models`, so clients can switch per request. `cortana`, and any name
+Each model is an id at `/v1/models`, so clients can switch per request. Ids and names carry a
+`ct-` prefix (`ct-gpt-6.2-sol`, "ct-GPT-6.2 Sol"), so they stay distinct from the same model
+offered by another provider in the same picker; the bare id (`gpt-6.2-sol`) is accepted too. `cortana`, and any name
 Copilot doesn't offer (such as a client's built-in Haiku id), means the default: your saved choice,
-else the first model offered. `cortana launch` puts every id in OpenCode's model picker under the
-cortana provider. In Claude Code, `/model <id>` picks one.
+else the first model offered. `cortana launch` and `cortana install` put every id in OpenCode's and
+VS Code's model pickers under the cortana provider. In Claude Code, `/model <id>` picks one.
 
 Copilot resets the picker in every new chat, so cortana selects the model each time it opens one. It
 never continues a chat that was started on a different model. A plan whose picker has no named

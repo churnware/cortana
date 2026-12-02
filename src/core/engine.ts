@@ -1,6 +1,6 @@
 import { pickAttachments } from "./attachments.ts";
 import { ChatMemory } from "./memory.ts";
-import { DEFAULT_MODEL_ID, resolveModel, type ModelInfo, type ModelPolicy } from "./models.ts";
+import { modelList, resolveModel, type ModelPolicy } from "./models.ts";
 import { renderDelta, renderPrompt, renderRepair, type PromptOptions } from "./prompt.ts";
 import { parseReply } from "./toolparse.ts";
 import type { ChatBackend, ChatRequest, Completion } from "./types.ts";
@@ -86,12 +86,7 @@ export function createEngine(backend: ChatBackend, cfg: EngineOptions = {}): Eng
   }
 
   function models() {
-    const catalog: ModelInfo[] = backend.models?.() ?? [];
-    const def = catalog.find((m) => m.id === cfg.models?.model);
-    return [
-      { id: DEFAULT_MODEL_ID, name: `Copilot (${(def ?? catalog[0])?.label ?? "default"})` },
-      ...catalog.map((m) => ({ id: m.id, name: `${m.label} (${m.group.provider ?? m.group.label})` })),
-    ];
+    return modelList(backend.models?.() ?? [], cfg.models?.model);
   }
 
   return { complete, models };

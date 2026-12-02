@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { HOME } from "./browser/context.ts";
+import { opencodeProvider } from "./install.ts";
 import { paint, say } from "./ui.ts";
 
 export interface Gateway {
@@ -45,16 +46,7 @@ export const CLIENTS: Record<string, Client> = {
     // Every model Copilot offers shows up in OpenCode's model picker under the cortana provider.
     env: (base, key, models) => ({
       OPENCODE_CONFIG_CONTENT: JSON.stringify({
-        provider: {
-          cortana: {
-            npm: "@ai-sdk/openai-compatible",
-            name: "cortana",
-            options: { baseURL: `${base}/v1`, apiKey: key },
-            models: Object.fromEntries(
-              (models.length ? models : [{ id: "cortana", name: "Copilot" }]).map((m) => [m.id, { name: m.name, tool_call: true }]),
-            ),
-          },
-        },
+        provider: { cortana: opencodeProvider(models.length ? models : [{ id: "cortana", name: "Copilot" }], base, key) },
         model: "cortana/cortana",
       }),
     }),

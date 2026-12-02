@@ -1,10 +1,13 @@
 #!/usr/bin/env bun
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { parseArgs } from "node:util";
 import { CopilotDriver } from "./browser/copilot.ts";
 import { discoverModels } from "./browser/models.ts";
 import { cacheModels, cachedModels, loadConfig, saveConfig } from "./config.ts";
-import type { ModelInfo } from "./core/models.ts";
+import { bareId, modelList, publicId, type ModelInfo } from "./core/models.ts";
+import { BYOK_SETTING, TARGETS, byokEnabled, enableByok, install, isInstalled, refreshInstalls, uninstall, vscodeUserDirs } from "./install.ts";
 import { CHAT_URL, HOME, LoginRequiredError, firstPage, isLoginUrl, launch, saveCookies } from "./browser/context.ts";
 import { SEL } from "./browser/selectors.ts";
 import { DEFAULT_CHAT_BUDGET, createEngine } from "./core/engine.ts";
@@ -60,6 +63,8 @@ const HELP = [
   row(paint.cyan("serve"), "start the gateway"),
   row(`${paint.cyan("launch")} ${paint.slate("<client>")}`, "start the gateway if needed, then run a client"),
   row(paint.cyan("stop"), "stop a gateway started by launch"),
+  row(`${paint.cyan("install")} ${paint.slate("<target>")}`, "add cortana's models to a client's picker for good"),
+  row(`${paint.cyan("uninstall")} ${paint.slate("<target>")}`, "remove them again"),
   row(paint.cyan("doctor"), "check sign-in and Copilot UI hooks"),
   row(paint.cyan("models"), "list the models Copilot offers you"),
   row(`${paint.cyan("model")} ${paint.slate("[id]")}`, "show or set the default model"),
@@ -110,7 +115,10 @@ async function launchCmd(name?: string) {
 const dim = (m: string) => say.log(paint.dim(m));
 
 /** The default model: --model / CORTANA_MODEL, else the saved choice (else the first one offered). */
-const savedModel = () => flags.model ?? loadConfig().model;
+const savedModel = () => {
+  const m = flags.model ?? loadConfig().model;
+  return m ? bareId(m) : undefined;
+};
 const defaultModel = (models: ModelInfo[]) => {
   const want = savedModel();
   return models.find((m) => m.id === want)?.id ?? want ?? models[0]?.id ?? "none";
@@ -134,12 +142,12 @@ function printModels(models: ModelInfo[]) {
   for (const m of models) {
     const mark = m.id === current ? paint.mint("●") : " ";
     const about = `${m.group.label}${m.group.provider ? ` · ${m.group.provider}` : ""}`;
-    console.log(`  ${mark} ${paint.cyan(m.id.padEnd(18))} ${m.label.padEnd(16)} ${paint.dim(about)}`);
+    console.log(`  ${mark} ${paint.cyan(publicId(m.id).padEnd(21))} ${m.label.padEnd(16)} ${paint.dim(about)}`);
   }
   console.log();
   const saved = savedModel();
   if (saved && !models.some((m) => m.id === saved))
-    say.warn(`Default ${paint.cyan(saved)} is not offered; ${paint.cyan(current)} is used instead.`);
+    say.warn(`Default ${paint.cyan(publicId(saved))} is not offered; ${paint.cyan(publicId(current))} is used instead.`);
   say.info(`Clients pick one by model id; ${paint.cyan("cortana")} means the default ${paint.dim("(●)")}.`);
   say.info(`Change the default with ${paint.cyan("cortana model <id>")}.`);
 }
@@ -161,7 +169,7 @@ async function chooseModel(models: ModelInfo[]): Promise<void> {
   const pick = models[Number(answer) - 1];
   if (pick) {
     saveConfig({ model: pick.id });
-    say.ok(`Default model: ${paint.cyan(pick.id)}`);
+    say.ok(`Default model: ${paint.cyan(publicId(pick.id))}`);
   }
 }
 
@@ -172,8 +180,92 @@ function driver(headed = flags.headed!) {
     uploadDir: process.env.CORTANA_UPLOAD_DIR ?? "cortana",
     log: dim,
     workIq: process.env.CORTANA_WORK_IQ ? process.env.CORTANA_WORK_IQ === "1" : (loadConfig().workIq ?? false),
-    onModels: cacheModels,
+    onModels: onModels,
   });
+}
+
+/** Remember the models Copilot offers, and keep installed client entries in step with them. */
+function onModels(models: ModelInfo[]) {
+  cacheModels(models);
+  syncInstalls();
+}
+
+function syncInstalls() {
+  const known = cachedModels();
+  if (!known.length) return;
+  for (const f of refreshInstalls(modelList(known, savedModel()))) dim(`Updated cortana's models in ${f}`);
+}
+
+const gatewayBase = () => `http://${flags.host === "0.0.0.0" ? "127.0.0.1" : flags.host}:${flags.port}`;
+
+async function confirm(question: string): Promise<boolean> {
+  if (!process.stdin.isTTY) return false;
+  const rl = createInterface({ input: process.stdin, output: process.stdout });
+  const answer = (await rl.question(`  ${question} ${paint.dim("[Y/n]")} `)).trim().toLowerCase();
+  rl.close();
+  return answer === "" || answer.startsWith("y");
+}
+
+/** VS Code's Copilot harness only lists BYOK models with this setting on. */
+async function checkByok() {
+  for (const dir of vscodeUserDirs()) {
+    const file = join(dir, "settings.json");
+    const text = existsSync(file) ? readFileSync(file, "utf8") : "";
+    try {
+      if (byokEnabled(text)) continue;
+      const where = paint.dim(file);
+      if (await confirm(`Turn on ${paint.cyan(BYOK_SETTING)} in ${where}? It lets the Copilot agent harness use cortana.`)) {
+        writeFileSync(file, enableByok(text));
+        say.ok(`Turned on ${paint.cyan(BYOK_SETTING)}`);
+      } else say.info(`Set ${paint.cyan(BYOK_SETTING)} to true in ${where} to use cortana with the Copilot agent harness.`);
+    } catch (e) {
+      say.warn(`Couldn't read ${file}: ${(e as Error).message}`);
+    }
+  }
+}
+
+async function installCmd(name: string | undefined, remove: boolean) {
+  const verb = remove ? "uninstall" : "install";
+  banner(verb);
+  const target = name ? TARGETS[name] : undefined;
+  if (!target) {
+    if (name) say.error(`Unknown target: ${name}
+`);
+    console.log(`  ${paint.bold(paint.blue("usage"))}  cortana ${verb} ${paint.slate("<target>")}
+`);
+    console.log(`  ${paint.bold(paint.blue("targets"))}`);
+    for (const [k, t] of Object.entries(TARGETS)) {
+      const state = !t.files().length ? paint.dim("  (not found)") : isInstalled(t) ? paint.mint("  (installed)") : "";
+      console.log(row(paint.cyan(k), `${t.about}${state}`));
+    }
+    console.log();
+    if (name) process.exit(2);
+    return;
+  }
+  if (!target.files().length) throw new Error(`${name} was not found on this machine.`);
+
+  const known = cachedModels();
+  const results = remove ? uninstall(target) : install(target, modelList(known, savedModel()), gatewayBase(), !!process.env.CORTANA_API_KEY);
+  let failed = false;
+  for (const r of results) {
+    if (r.error) {
+      failed = true;
+      say.error(`${r.file}: ${r.error}`);
+    } else if (remove) say.ok(`${r.changed ? "Removed cortana from" : "cortana was not in"} ${paint.dim(r.file)}`);
+    else say.ok(`${r.changed ? "Added cortana to" : "Already up to date:"} ${paint.dim(r.file)}`);
+  }
+  if (failed) process.exit(1);
+  if (remove) return;
+
+  if (name === "vscode") await checkByok();
+  console.log();
+  if (!known.length)
+    say.warn(`Only the ${paint.cyan("cortana")} alias was added: run ${paint.cyan("cortana login")} to read Copilot's models.`);
+  else say.info(`${known.length + 1} models added. They update on their own when Copilot's list changes.`);
+  if (process.env.CORTANA_API_KEY)
+    say.info(name === "vscode" ? "VS Code asks for CORTANA_API_KEY once and keeps it in its secret storage." : "OpenCode reads the key from CORTANA_API_KEY.");
+  say.info(`The client doesn't start the gateway: run ${paint.cyan("cortana serve")} (or any ${paint.cyan("cortana launch")}) first.`);
+  if (name === "vscode") say.info(paint.slate("Reload VS Code if the models don't appear in the picker."));
 }
 
 async function login() {
@@ -188,7 +280,7 @@ async function login() {
       await page.waitForTimeout(2_000);
       await saveCookies(ctx);
       const models = await discoverModels(page).catch(() => []);
-      cacheModels(models);
+      onModels(models);
       await ctx.close();
       say.ok(`Signed in. Session saved to ${paint.dim(HOME)}`);
       await chooseModel(models);
@@ -211,7 +303,7 @@ async function serve() {
   say.ok(`Online at ${paint.cyan(base)}`);
   say.kv("anthropic", `${base}/v1/messages`);
   say.kv("openai", `${base}/v1/chat/completions`);
-  say.kv("model", d.models().length ? `${defaultModel(d.models())}${paint.dim(`  (${d.models().length} offered, see /v1/models)`)}` : paint.dim("Copilot's routing (no named models offered)"));
+  say.kv("model", d.models().length ? `${publicId(defaultModel(d.models()))}${paint.dim(`  (${d.models().length} offered, see /v1/models)`)}` : paint.dim("Copilot's routing (no named models offered)"));
   if (apiKey) say.kv("auth", "CORTANA_API_KEY required");
   console.log();
   say.info(paint.slate("Waiting for requests. Ctrl+C to stop."));
@@ -262,14 +354,15 @@ async function model(id?: string) {
     else say.info(`Default model: ${paint.cyan(savedModel() ?? "not set")}. Run ${paint.cyan("cortana models")} to see what Copilot offers.`);
     return;
   }
-  const want = id.toLowerCase();
+  const want = bareId(id);
   if (known.length && !known.some((m) => m.id === want)) {
-    say.error(`Copilot didn't offer ${paint.cyan(want)} last time it was checked.`);
+    say.error(`Copilot didn't offer ${paint.cyan(publicId(want))} last time it was checked.`);
     printModels(known);
     process.exit(2);
   }
   saveConfig({ model: want });
-  say.ok(`Default model: ${paint.cyan(want)}`);
+  syncInstalls();
+  say.ok(`Default model: ${paint.cyan(publicId(want))}`);
   say.info(paint.slate("A running gateway picks this up when restarted (cortana stop)."));
 }
 
@@ -311,6 +404,7 @@ try {
   else if (cmd === "serve") await serve();
   else if (cmd === "launch") await launchCmd(positionals[1]);
   else if (cmd === "stop") await stopGateway();
+  else if (cmd === "install" || cmd === "uninstall") await installCmd(positionals[1], cmd === "uninstall");
   else if (cmd === "doctor") await doctor();
   else if (cmd === "models") await models();
   else if (cmd === "model") await model(positionals[1]);

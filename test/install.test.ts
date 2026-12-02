@@ -1,0 +1,94 @@
+import { expect, test } from "bun:test";
+import { parse } from "jsonc-parser";
+import {
+  byokEnabled,
+  enableByok,
+  opencodeInstalled,
+  opencodeProvider,
+  opencodeRefresh,
+  opencodeRemove,
+  opencodeUpsert,
+  vscodeIndex,
+  vscodeProvider,
+  vscodeRefresh,
+  vscodeRemove,
+  vscodeUpsert,
+} from "../src/install.ts";
+
+const MODELS = [
+  { id: "cortana", name: "ct-Copilot (GPT-6.2 Sol)" },
+  { id: "ct-gpt-6.2-sol", name: "ct-GPT-6.2 Sol" },
+];
+const BASE = "http://127.0.0.1:4141";
+const json = (t: string) => parse(t) as any;
+
+test("opencode: adds the provider without disturbing comments or other settings", () => {
+  const before = `{
+  // my default
+  "model": "ollama/qwen",
+  "mcp": { "unity": { "type": "remote" } }
+}
+`;
+  const after = opencodeUpsert(before, opencodeProvider(MODELS, BASE, "cortana"));
+  expect(after).toContain("// my default");
+  const doc = json(after);
+  expect(doc.model).toBe("ollama/qwen");
+  expect(doc.mcp.unity.type).toBe("remote");
+  expect(doc.provider.cortana.options.baseURL).toBe(`${BASE}/v1`);
+  expect(Object.keys(doc.provider.cortana.models)).toEqual(["cortana", "ct-gpt-6.2-sol"]);
+  expect(opencodeInstalled(after)).toBe(true);
+  // idempotent
+  expect(opencodeUpsert(after, opencodeProvider(MODELS, BASE, "cortana"))).toBe(after);
+
+  const removed = opencodeRemove(after);
+  expect(opencodeInstalled(removed)).toBe(false);
+  expect(json(removed).model).toBe("ollama/qwen");
+  expect(removed).toContain("// my default");
+});
+
+test("opencode: creates a config from nothing; refresh keeps the base URL and only touches installs", () => {
+  const fresh = opencodeUpsert("", opencodeProvider(MODELS.slice(0, 1), "http://127.0.0.1:9000", "{env:CORTANA_API_KEY}"));
+  const refreshed = json(opencodeRefresh(fresh, MODELS));
+  expect(refreshed.provider.cortana.options).toEqual({ baseURL: "http://127.0.0.1:9000/v1", apiKey: "{env:CORTANA_API_KEY}" });
+  expect(Object.keys(refreshed.provider.cortana.models)).toEqual(["cortana", "ct-gpt-6.2-sol"]);
+  expect(opencodeRefresh('{ "model": "x" }', MODELS)).toBe('{ "model": "x" }');
+});
+
+test("vscode: appends a Messages-API custom endpoint next to other providers, then removes only it", () => {
+  const other = `[
+  { "name": "Azure", "vendor": "azure" }
+]`;
+  const after = vscodeUpsert(other, vscodeProvider(MODELS, BASE, "cortana"));
+  const doc = json(after);
+  expect(doc).toHaveLength(2);
+  expect(doc[0].vendor).toBe("azure");
+  expect(doc[1]).toMatchObject({ name: "cortana", vendor: "customendpoint", apiType: "messages" });
+  expect(doc[1].models[1]).toMatchObject({ id: "ct-gpt-6.2-sol", url: `${BASE}/v1/messages`, toolCalling: true });
+  expect(vscodeIndex(after)).toBe(1);
+  // upsert replaces in place
+  expect(json(vscodeUpsert(after, vscodeProvider(MODELS.slice(0, 1), BASE, "cortana")))).toHaveLength(2);
+
+  const removed = json(vscodeRemove(after));
+  expect(removed).toEqual([{ name: "Azure", vendor: "azure" }]);
+});
+
+test("vscode: empty file, refresh, and a non-array file", () => {
+  const fresh = vscodeUpsert("", vscodeProvider(MODELS.slice(0, 1), "http://127.0.0.1:9000", "cortana"));
+  const refreshed = json(vscodeRefresh(fresh, MODELS));
+  expect(refreshed[0].models.map((m: any) => m.id)).toEqual(["cortana", "ct-gpt-6.2-sol"]);
+  expect(refreshed[0].models[1].url).toBe("http://127.0.0.1:9000/v1/messages");
+  expect(vscodeRefresh("[]", MODELS)).toBe("[]");
+  expect(() => vscodeUpsert("{}", {})).toThrow();
+});
+
+test("vscode: BYOK setting", () => {
+  const settings = `{
+  // keep me
+  "editor.fontSize": 14,
+}`;
+  expect(byokEnabled(settings)).toBe(false);
+  const on = enableByok(settings);
+  expect(byokEnabled(on)).toBe(true);
+  expect(on).toContain("// keep me");
+  expect(byokEnabled(enableByok(""))).toBe(true);
+});
