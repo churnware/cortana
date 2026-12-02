@@ -1,4 +1,5 @@
 /** Harness-neutral conversation model shared by every API adapter. */
+import type { Effort, ModelInfo } from "./models.ts";
 
 export type JSONSchema = {
   type?: string | string[];
@@ -48,6 +49,8 @@ export interface ChatRequest {
   toolChoice: ToolChoice;
   /** The harness's own session id (e.g. Claude Code's), used to file uploads per session. */
   session?: string;
+  /** Reasoning effort the client asked for, if any. */
+  effort?: Effort;
 }
 
 export type StopReason = "end_turn" | "tool_use";
@@ -80,9 +83,13 @@ export interface WithChatOptions {
   signal?: AbortSignal;
   /** Harness session the turn belongs to; uploads are filed under it. */
   session?: string;
+  /** Copilot model/mode for the chat. A chat opened with a different one is not resumed. */
+  model?: ModelInfo;
 }
 
 /** Something that hosts Copilot chats: the browser driver, or a mock in tests. */
 export interface ChatBackend {
   withChat<T>(fn: (chat: ChatHandle) => Promise<T>, opts?: WithChatOptions): Promise<T>;
+  /** Choices Copilot's model picker offers (empty if unknown). */
+  models?(): ModelInfo[];
 }

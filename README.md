@@ -66,7 +66,7 @@ bun link          # puts `cortana` on PATH; or use `bun run src/index.ts <comman
 Then sign in once:
 
 ```sh
-cortana login     # sign in to your work account; the session lands in ~/.cortana
+cortana login     # sign in to your work account, then pick a default model
 cortana doctor    # check sign-in and the Copilot UI hooks
 ```
 
@@ -125,6 +125,35 @@ ANTHROPIC_BASE_URL=http://127.0.0.1:4141 ANTHROPIC_AUTH_TOKEN=cortana ANTHROPIC_
 
 </details>
 
+## Models
+
+Copilot's model picker offers modes (**Auto**, **Quick response**, **Think deeper**) and, on some
+plans, specific models (e.g. **GPT-6.2 Sol**). What you get depends on your plan, so cortana reads the
+picker instead of hard-coding it:
+
+```sh
+cortana models              # what Copilot offers you; ● marks the default
+cortana model gpt-6.2-sol   # set the default (saved in ~/.cortana/config.json)
+cortana serve -m think-deeper   # override for one run (or CORTANA_MODEL)
+```
+
+Each choice is a model id at `/v1/models`, so clients can switch per request. `cortana` means the
+default (Copilot's Auto until you pick one). `cortana launch` puts every id in OpenCode's model
+picker under the cortana provider. For Claude Code it maps `/model opus` to Think deeper, and Haiku
+(also used for background chores) to Quick response. `/model <id>` reaches any of them.
+
+**Reasoning effort.** Copilot has no effort control, so cortana uses what it can:
+
+- The effort a client sends (Anthropic `output_config.effort` or a thinking budget, OpenAI
+  `reasoning_effort`) is stated in words at the start of the chat. Copilot may or may not follow it.
+- With the default model, medium or high effort selects **Think deeper** instead. Copilot's
+  choices are one radio group, so Think deeper can't be combined with a named model. A model
+  requested by id is always used as is. Turn the switch off with `"thinkDeeperOnEffort": false` in
+  `~/.cortana/config.json`.
+
+Copilot resets the picker to Auto in every new chat, so cortana selects the model each time it opens
+one. It never continues a chat that was started on a different model.
+
 ## Commands
 
 <p align="center">
@@ -138,6 +167,8 @@ ANTHROPIC_BASE_URL=http://127.0.0.1:4141 ANTHROPIC_AUTH_TOKEN=cortana ANTHROPIC_
 | `cortana stop` | stop a gateway started by `launch` |
 | `cortana serve` | run the gateway in the foreground |
 | `cortana doctor` | check sign-in and Copilot UI hooks |
+| `cortana models` | list the models Copilot offers you |
+| `cortana model [id]` | show or set the default model |
 | `cortana ask <prompt>` | send one prompt through the full pipeline |
 
 Development scripts, run from a checkout:
@@ -145,6 +176,7 @@ Development scripts, run from a checkout:
 | Script | Runs | |
 | --- | --- | --- |
 | `bun run probe` | `scripts/probe.ts` | record Copilot's DOM, a11y tree and traffic to `~/.cortana/probe` |
+| | `scripts/probe-models.ts`, `scripts/probe-models2.ts` | record the model picker's menus, and how choices interact and persist |
 | `bun run limit` | `scripts/limit.ts <sizes…>` | measure how much inline text Copilot actually sees |
 | `bun run screenshots` | `scripts/screenshots.ts` | regenerate the logo and screenshots in `media/` |
 | `bun test` | | unit tests |
@@ -176,11 +208,12 @@ longer attached. A continued chat only uploads files that are new since the last
 |---|---|---|
 | **`--port`**, `CORTANA_PORT` | `4141` | |
 | **`--host`**, `CORTANA_HOST` | `127.0.0.1` | |
+| **`-m, --model`**, `CORTANA_MODEL` | saved default, else `auto` | Copilot model for the `cortana` alias; see `cortana models` |
 | **`--headed`** | off | show the browser |
 | **`--inline-limit`**, `CORTANA_INLINE_LIMIT` | `100000` | longer prompts are uploaded as a file |
 | **`--chat-budget`**, `CORTANA_CHAT_BUDGET` | `150000` | chars one Copilot chat may hold before starting fresh; `0` = always fresh |
 | **`CORTANA_API_KEY`** | unset | require this key (`x-api-key` or bearer) |
-| **`CORTANA_HOME`** | `~/.cortana` | profile and session |
+| **`CORTANA_HOME`** | `~/.cortana` | profile, session, `config.json` |
 | **`CORTANA_CHANNEL`** | `msedge` | `msedge`, `chrome` or `chromium` |
 | **`CORTANA_UPLOAD_DIR`** | `cortana` | OneDrive folder for uploaded documents; empty = Copilot's own uploads folder |
 | **`CORTANA_DEBUG`** | unset | dump prompts, replies and attached files to `~/.cortana/debug` |
@@ -195,6 +228,7 @@ longer attached. A continued chat only uploads files that are new since the last
   of the other conversation starts a fresh chat.
 - Anthropic Files API references (`file_id`) can't be resolved and are replaced with a placeholder.
 - Token counts are estimates.
+- Reasoning effort is a request in the prompt, not a setting Copilot enforces.
 - Copilot's safety filter can refuse a turn; the refusal is returned as plain assistant text.
 
 ## Development

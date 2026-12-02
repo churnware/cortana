@@ -1,3 +1,4 @@
+import type { ModelInfo } from "../src/core/models.ts";
 import type { Attachment, ChatBackend, ChatHandle, WithChatOptions } from "../src/core/types.ts";
 
 /**
@@ -10,10 +11,17 @@ export class MockBackend implements ChatBackend {
   files: Attachment[][] = [];
   sessions: (string | undefined)[] = [];
   /** For each withChat call: the chat id and whether it was fresh. */
-  chats: { id: number; fresh: boolean }[] = [];
+  chats: { id: number; fresh: boolean; model?: string }[] = [];
+  /** What the model picker offers; empty = no picker. */
+  catalog: ModelInfo[] = [];
   private current = 0;
+  private currentModel = "";
   private seq = 0;
   constructor(public replies: string[] = []) {}
+
+  models(): ModelInfo[] {
+    return this.catalog;
+  }
 
   /** Simulate something else taking over the tab (another conversation, a reload). */
   disturb() {
@@ -21,10 +29,14 @@ export class MockBackend implements ChatBackend {
   }
 
   async withChat<T>(fn: (chat: ChatHandle) => Promise<T>, opts: WithChatOptions = {}): Promise<T> {
-    const fresh = !(opts.resume && opts.resume === this.current);
-    if (fresh) this.current = ++this.seq;
+    const model = opts.model?.id ?? "";
+    const fresh = !(opts.resume && opts.resume === this.current && model === this.currentModel);
+    if (fresh) {
+      this.current = ++this.seq;
+      this.currentModel = model;
+    }
     const id = this.current;
-    this.chats.push({ id, fresh });
+    this.chats.push({ id, fresh, model: opts.model?.id });
     this.sessions.push(opts.session);
     try {
       return await fn({

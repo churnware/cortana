@@ -1,8 +1,10 @@
 import type { BrowserContext, Page } from "playwright";
+import type { ModelInfo } from "../core/models.ts";
 import type { Attachment, ChatBackend, ChatHandle, WithChatOptions } from "../core/types.ts";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { CHAT_URL, HOME, LoginRequiredError, firstPage, isLoginUrl, launch, saveCookies } from "./context.ts";
+import { currentModelLabel, discoverModels, selectModel } from "./models.ts";
 import { COPILOT_UPLOAD_PATH, SEL } from "./selectors.ts";
 
 const DEBUG = !!process.env.CORTANA_DEBUG;
@@ -19,6 +21,8 @@ export interface DriverOptions {
    */
   uploadDir?: string;
   log?: (msg: string) => void;
+  /** Called with the model picker's choices once they have been read at start-up. */
+  onModels?: (models: ModelInfo[]) => void;
 }
 
 /** A OneDrive-safe folder name. */
@@ -59,7 +63,8 @@ export class CopilotDriver implements ChatBackend {
   private queue: Promise<unknown> = Promise.resolve();
   private log: (m: string) => void;
   /** The chat currently open in the tab; id 0 means none that can be resumed. */
-  private chat = { id: 0, url: "" };
+  private chat = { id: 0, url: "", model: "" };
+  private catalog: ModelInfo[] = [];
   private chatSeq = 0;
   /** Session subfolder for uploads; requests without a harness session share one per run. */
   private readonly runFolder = `cortana-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-")}`;
@@ -88,7 +93,18 @@ export class CopilotDriver implements ChatBackend {
     }
     this.page = await firstPage(this.ctx);
     await this.openChat();
+    try {
+      this.catalog = await discoverModels(this.page);
+    } catch (e) {
+      this.log(`could not read the model picker: ${(e as Error).message}`);
+    }
+    if (this.catalog.length) this.opts.onModels?.(this.catalog);
+    else this.log("no model picker found; using Copilot's default model");
     await saveCookies(this.ctx);
+  }
+
+  models(): ModelInfo[] {
+    return this.catalog;
   }
 
   async stop(): Promise<void> {
@@ -105,10 +121,12 @@ export class CopilotDriver implements ChatBackend {
   withChat<T>(fn: (chat: ChatHandle) => Promise<T>, opts: WithChatOptions = {}): Promise<T> {
     const run = async () => {
       opts.signal?.throwIfAborted();
-      const fresh = !(opts.resume && opts.resume === this.chat.id && (await this.chatUsable()));
+      const model = opts.model?.id ?? "";
+      const fresh = !(opts.resume && opts.resume === this.chat.id && this.chat.model === model && (await this.chatUsable()));
       if (fresh) {
         await this.openChat();
-        this.chat = { id: ++this.chatSeq, url: "" };
+        if (opts.model) await this.pickModel(opts.model);
+        this.chat = { id: ++this.chatSeq, url: "", model };
       }
       const id = this.chat.id;
       this.uploadFolder = opts.session ?? this.runFolder;
@@ -119,7 +137,7 @@ export class CopilotDriver implements ChatBackend {
           send: (prompt, o) => this.send(prompt, o?.signal ?? opts.signal, o?.attachments ?? []),
         });
       } catch (e) {
-        this.chat = { id: 0, url: "" }; // unknown state: never resume it
+        this.chat = { id: 0, url: "", model: "" }; // unknown state: never resume it
         throw e;
       }
     };
@@ -135,10 +153,21 @@ export class CopilotDriver implements ChatBackend {
     return page.locator(SEL.composer).isVisible().catch(() => false);
   }
 
+  /** Choose the model for the chat just opened. Copilot resets the picker to Auto in every new chat. */
+  private async pickModel(model: ModelInfo): Promise<void> {
+    if (await selectModel(this.page!, model)) {
+      this.log(`model ${model.label}`);
+      return;
+    }
+    // Keep going on whatever is selected rather than failing the turn.
+    const now = await currentModelLabel(this.page!).catch(() => undefined);
+    this.log(`could not select ${model.label} in Copilot's model picker; using ${now ?? "its default"}`);
+  }
+
   /** Navigate to a fresh conversation and wait until the composer is usable. */
   private async openChat(): Promise<void> {
     const page = this.page!;
-    this.chat = { id: 0, url: "" };
+    this.chat = { id: 0, url: "", model: "" };
     await page.goto(CHAT_URL, { waitUntil: "domcontentloaded" });
     const composer = page.locator(SEL.composer);
     const deadline = Date.now() + 60_000;
@@ -214,7 +243,7 @@ export class CopilotDriver implements ChatBackend {
     const markdown = (hasCopy ? await this.copyLastReply() : null) ?? lastText;
     if (!hasCopy) {
       this.log(`no copy button; using page text (refusal?): ${lastText.slice(0, 80)}`);
-      this.chat = { id: 0, url: "" }; // a refused chat may not accept further messages
+      this.chat = { id: 0, url: "", model: "" }; // a refused chat may not accept further messages
     } else {
       this.chat.url = page.url();
     }
@@ -305,7 +334,7 @@ export class CopilotDriver implements ChatBackend {
     await this.openChat();
     const page = this.page!;
     const out: Record<string, boolean> = { signedIn: !isLoginUrl(page.url()) };
-    for (const [k, s] of Object.entries({ composer: SEL.composer, fileInput: SEL.fileInput })) {
+    for (const [k, s] of Object.entries({ composer: SEL.composer, fileInput: SEL.fileInput, modelPicker: SEL.modelPicker })) {
       out[k] = (await page.locator(s).count()) > 0;
     }
     return out;

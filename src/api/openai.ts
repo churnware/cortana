@@ -2,6 +2,7 @@ import type { Engine } from "../core/engine.ts";
 import { renderPrompt } from "../core/prompt.ts";
 import { newId } from "../core/toolparse.ts";
 import { fromDataUrl } from "../core/attachments.ts";
+import { normalizeEffort } from "../core/models.ts";
 import type { Attachment, ChatRequest, Message, ToolChoice } from "../core/types.ts";
 import { estimateTokens, json, sseStream } from "./sse.ts";
 
@@ -23,6 +24,9 @@ interface OpenAIRequest {
   stream?: boolean;
   stream_options?: { include_usage?: boolean };
   user?: string;
+  /** Chat Completions spelling; the Responses API nests it as reasoning.effort. */
+  reasoning_effort?: string;
+  reasoning?: { effort?: string };
 }
 
 function text(c: OpenAIMessage["content"]): string {
@@ -120,6 +124,7 @@ export function toCore(body: OpenAIRequest): ChatRequest {
       parameters: t.function.parameters as never,
     })),
     toolChoice: choice(body.tool_choice),
+    effort: normalizeEffort(body.reasoning_effort ?? body.reasoning?.effort),
   };
 }
 

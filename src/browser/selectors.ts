@@ -13,6 +13,17 @@ export const SEL = {
   copyResponse: '[data-testid="CopyButtonTestId"]',
   loading: '[data-testid="loading-message"]',
   lastReply: '[data-testid="lastChatMessage"] [data-testid="markdown-reply"]',
+  /** Model/mode picker above the chat; aria-label is "<current choice>, Model Selector". Probed with scripts/probe-models*.ts. */
+  modelPicker: 'button[aria-label$="Model Selector"]',
+  /** Any open menu (Copilot also keeps hidden ones in the DOM). */
+  openMenu: "[role=menu]:visible",
+  /**
+   * Picker choices in open menus. Before a submenu is opened these are the modes (Auto, Quick response,
+   * Think deeper; testids end in Magic / Chat / Reasoning).
+   */
+  modelRadio: '[role=menu]:visible [role=menuitemradio][data-testid^="gptSubMenuModelTrigger-"]',
+  /** Picker submenus (e.g. "GPT / OpenAI"); their models are radios with the same data-testid. */
+  modelSubmenu: '[role=menu]:visible [role=menuitem][aria-haspopup][data-testid^="gptSubMenuModelTrigger-"]',
 } as const;
 
 /**

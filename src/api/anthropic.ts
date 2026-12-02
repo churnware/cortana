@@ -2,6 +2,7 @@ import type { Engine } from "../core/engine.ts";
 import { renderPrompt } from "../core/prompt.ts";
 import { newId } from "../core/toolparse.ts";
 import { fromBase64 } from "../core/attachments.ts";
+import { effortFromBudget, normalizeEffort, type Effort } from "../core/models.ts";
 import type { Attachment, ChatRequest, Message, ToolChoice } from "../core/types.ts";
 import { estimateTokens, json, sseStream } from "./sse.ts";
 
@@ -21,6 +22,16 @@ interface AnthropicRequest {
   stream?: boolean;
   max_tokens?: number;
   metadata?: { user_id?: string };
+  thinking?: { type: "enabled" | "disabled" | "adaptive" | string; budget_tokens?: number };
+  output_config?: { effort?: string };
+}
+
+/** `output_config.effort` if given, else the extended-thinking budget. */
+export function effortOf(body: Pick<AnthropicRequest, "thinking" | "output_config">): Effort | undefined {
+  const e = normalizeEffort(body.output_config?.effort);
+  if (e) return e;
+  if (body.thinking?.type === "enabled") return effortFromBudget(body.thinking.budget_tokens) ?? "medium";
+  return undefined;
 }
 
 export function toCore(body: AnthropicRequest): ChatRequest {
@@ -74,6 +85,7 @@ export function toCore(body: AnthropicRequest): ChatRequest {
       .filter((t) => !t.type || t.type === "custom")
       .map((t) => ({ name: t.name, description: t.description, parameters: t.input_schema as never })),
     toolChoice: choice(body.tool_choice),
+    effort: effortOf(body),
   };
 }
 

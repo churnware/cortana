@@ -10,8 +10,6 @@ export interface ServerOptions {
   log?: (msg: string) => void;
 }
 
-export const MODELS = ["cortana", "copilot"];
-
 export function createServer(engine: Engine, opts: ServerOptions) {
   const log = opts.log ?? (() => {});
   return Bun.serve({
@@ -32,7 +30,9 @@ export function createServer(engine: Engine, opts: ServerOptions) {
         if (req.method === "GET" && path === "/v1/models") {
           return json({
             object: "list",
-            data: MODELS.map((id) => ({ id, object: "model", type: "model", display_name: id, owned_by: "cortana", created: 0 })),
+            data: engine
+              .models()
+              .map((m) => ({ id: m.id, object: "model", type: "model", display_name: m.name, owned_by: "cortana", created: 0 })),
           });
         }
         if (req.method === "POST" && path === "/v1/messages/count_tokens") return await handleCountTokens(req);

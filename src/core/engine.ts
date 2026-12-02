@@ -1,5 +1,6 @@
 import { pickAttachments } from "./attachments.ts";
 import { ChatMemory } from "./memory.ts";
+import { DEFAULT_MODEL_ID, resolveModel, type ModelInfo, type ModelPolicy } from "./models.ts";
 import { renderDelta, renderPrompt, renderRepair, type PromptOptions } from "./prompt.ts";
 import { parseReply } from "./toolparse.ts";
 import type { ChatBackend, ChatRequest, Completion } from "./types.ts";
@@ -8,6 +9,8 @@ export interface EngineOptions {
   prompt?: PromptOptions;
   /** Chars one Copilot chat may accumulate before a fresh chat is started; 0 = never reuse. */
   chatBudget?: number;
+  /** Which Copilot model the "cortana" alias uses, and whether effort may pick Think deeper. */
+  models?: ModelPolicy;
   log?: (msg: string) => void;
 }
 
@@ -21,6 +24,8 @@ export interface CompleteOptions {
 
 export interface Engine {
   complete(req: ChatRequest, opts?: CompleteOptions): Promise<Completion>;
+  /** Model ids clients may request: the "cortana" alias first, then Copilot's own choices. */
+  models(): { id: string; name: string }[];
 }
 
 export const DEFAULT_CHAT_BUDGET = 150_000;
@@ -34,6 +39,7 @@ export function createEngine(backend: ChatBackend, cfg: EngineOptions = {}): Eng
     const idPrefix = opts.idPrefix ?? "call_";
     const tools = req.toolChoice === "none" ? [] : req.tools;
     const reuse = memory.match(req);
+    const { model, why } = resolveModel(req.model, req.effort, backend.models?.() ?? [], cfg.models);
 
     try {
       return await backend.withChat(
@@ -46,7 +52,8 @@ export function createEngine(backend: ChatBackend, cfg: EngineOptions = {}): Eng
           const prompt = resumed
             ? renderDelta(reuse.delta, req, cfg.prompt, attached)
             : renderPrompt(req, cfg.prompt, attached);
-          log(resumed ? `continuing chat #${chat.id} (+${reuse.delta.length} message(s))` : `new chat #${chat.id}`);
+          const using = model ? ` · ${model.label} (${why})` : "";
+          log(resumed ? `continuing chat #${chat.id} (+${reuse.delta.length} message(s))${using}` : `new chat #${chat.id}${using}`);
           if (attachments.length) log(`attaching ${attachments.map((a) => a.name).join(", ")}`);
 
           let sent = prompt.length;
@@ -69,7 +76,7 @@ export function createEngine(backend: ChatBackend, cfg: EngineOptions = {}): Eng
           if (completion.text) opts.onText?.(completion.text);
           return completion;
         },
-        { resume: reuse?.chatId, signal: opts.signal, session: req.session },
+        { resume: reuse?.chatId, signal: opts.signal, session: req.session, model },
       );
     } catch (e) {
       // A failed or aborted turn leaves the chat in an unknown state.
@@ -78,5 +85,14 @@ export function createEngine(backend: ChatBackend, cfg: EngineOptions = {}): Eng
     }
   }
 
-  return { complete };
+  function models() {
+    const catalog: ModelInfo[] = backend.models?.() ?? [];
+    const def = catalog.find((m) => m.id === cfg.models?.model);
+    return [
+      { id: DEFAULT_MODEL_ID, name: `Copilot (${def?.label ?? "default"})` },
+      ...catalog.map((m) => ({ id: m.id, name: m.group ? `${m.label} (${m.group.provider ?? m.group.label})` : m.label })),
+    ];
+  }
+
+  return { complete, models };
 }

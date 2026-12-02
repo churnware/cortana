@@ -1,3 +1,4 @@
+import { effortLine } from "./models.ts";
 import type { ChatRequest, JSONSchema, Message, ToolCall, ToolChoice, ToolDef } from "./types.ts";
 
 export interface PromptOptions {
@@ -40,6 +41,8 @@ export function renderPrompt(req: ChatRequest, opts: PromptOptions = {}, attache
       "assistant. You can't reach my machine directly, so we'll work as a team: you tell me which actions to " +
       "run, I run them and give you the results.",
   ];
+  const effort = effortLine(req.effort);
+  if (effort) head.push(effort);
   if (useTools) head.push(renderProtocol(req.tools, req.toolChoice, o.maxToolDescription));
   else head.push("For this message, please just answer directly.");
   if (req.system.trim()) head.push(section("Guidelines from my coding tool", req.system.trim()));

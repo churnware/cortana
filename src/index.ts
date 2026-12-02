@@ -1,6 +1,10 @@
 #!/usr/bin/env bun
+import { createInterface } from "node:readline/promises";
 import { parseArgs } from "node:util";
 import { CopilotDriver } from "./browser/copilot.ts";
+import { discoverModels } from "./browser/models.ts";
+import { cacheModels, cachedModels, loadConfig, saveConfig } from "./config.ts";
+import { AUTO_ID, type ModelInfo } from "./core/models.ts";
 import { CHAT_URL, HOME, LoginRequiredError, firstPage, isLoginUrl, launch, saveCookies } from "./browser/context.ts";
 import { SEL } from "./browser/selectors.ts";
 import { DEFAULT_CHAT_BUDGET, createEngine } from "./core/engine.ts";
@@ -15,7 +19,7 @@ import { banner, paint, say, vlen } from "./ui.ts";
 function splitLaunch(argv: string[]): [string[], string[]] {
   const at = argv.indexOf("launch");
   if (at < 0) return [argv, []];
-  const takesValue = /^(-p|--port|--host|--inline-limit|--chat-budget)$/;
+  const takesValue = /^(-p|--port|--host|--inline-limit|--chat-budget|-m|--model)$/;
   for (let i = at + 1; i < argv.length; i++) {
     const a = argv[i]!;
     if (takesValue.test(a)) i++;
@@ -35,6 +39,7 @@ const { values: flags, positionals } = parseArgs({
     headed: { type: "boolean", default: false },
     "inline-limit": { type: "string", default: process.env.CORTANA_INLINE_LIMIT ?? "100000" },
     "chat-budget": { type: "string", default: process.env.CORTANA_CHAT_BUDGET ?? String(DEFAULT_CHAT_BUDGET) },
+    model: { type: "string", short: "m", default: process.env.CORTANA_MODEL },
     help: { type: "boolean", short: "h" },
   },
 });
@@ -52,11 +57,14 @@ const HELP = [
   row(`${paint.cyan("launch")} ${paint.slate("<client>")}`, "start the gateway if needed, then run a client"),
   row(paint.cyan("stop"), "stop a gateway started by launch"),
   row(paint.cyan("doctor"), "check sign-in and Copilot UI hooks"),
+  row(paint.cyan("models"), "list the models Copilot offers you"),
+  row(`${paint.cyan("model")} ${paint.slate("[id]")}`, "show or set the default model"),
   row(`${paint.cyan("ask")} ${paint.slate("<prompt>")}`, "send one prompt through the full pipeline"),
   "",
   `  ${paint.bold(paint.blue("options"))}`,
   row(paint.slate("-p, --port"), `port ${paint.dim("4141")}`),
   row(paint.slate("--host"), `bind address ${paint.dim("127.0.0.1")}`),
+  row(paint.slate("-m, --model"), `Copilot model for this run ${paint.dim("see `cortana models`")}`),
   row(paint.slate("--headed"), "show the browser"),
   row(paint.slate("--inline-limit"), `upload prompts longer than this as a file ${paint.dim("100000")}`),
   row(paint.slate("--chat-budget"), `chars one Copilot chat may hold; 0 = always fresh ${paint.dim(String(DEFAULT_CHAT_BUDGET))}`),
@@ -65,6 +73,7 @@ const HELP = [
 
 function serveArgs(): string[] {
   const a = ["--port", flags.port!, "--host", flags.host!, "--inline-limit", flags["inline-limit"]!, "--chat-budget", flags["chat-budget"]!];
+  if (flags.model) a.push("--model", flags.model);
   return flags.headed ? [...a, "--headed"] : a;
 }
 
@@ -94,8 +103,50 @@ async function launchCmd(name?: string) {
 
 const dim = (m: string) => say.log(paint.dim(m));
 
+/** The default model: --model / CORTANA_MODEL, else the saved choice, else Copilot's Auto. */
+const defaultModel = () => flags.model ?? loadConfig().model ?? AUTO_ID;
+
 function engineFor(d: CopilotDriver) {
-  return createEngine(d, { chatBudget: Number(flags["chat-budget"]), log: dim });
+  const cfg = loadConfig();
+  return createEngine(d, {
+    chatBudget: Number(flags["chat-budget"]),
+    models: { model: defaultModel(), thinkDeeperOnEffort: cfg.thinkDeeperOnEffort },
+    log: dim,
+  });
+}
+
+function printModels(models: ModelInfo[], current: string) {
+  say.head("models");
+  for (const m of models) {
+    const mark = m.id === current ? paint.mint("●") : " ";
+    const about = m.group ? `${m.group.label}${m.group.provider ? ` · ${m.group.provider}` : ""}` : (m.description ?? "");
+    console.log(`  ${mark} ${paint.cyan(m.id.padEnd(18))} ${m.label.padEnd(16)} ${paint.dim(about)}`);
+  }
+  console.log();
+  if (!models.some((m) => m.id === current)) say.warn(`Default ${paint.cyan(current)} is not offered; Copilot's own default is used.`);
+  say.info(`Clients pick one by model id; ${paint.cyan("cortana")} means the default ${paint.dim("(●)")}.`);
+  say.info(`Change the default with ${paint.cyan("cortana model <id>")}.`);
+}
+
+/** Ask which model to use by default (interactive terminals only). */
+async function chooseModel(models: ModelInfo[]): Promise<void> {
+  const current = loadConfig().model ?? AUTO_ID;
+  if (!process.stdin.isTTY || !models.length) return;
+  console.log();
+  say.head("default model");
+  models.forEach((m, i) => {
+    const mark = m.id === current ? paint.mint(" (current)") : "";
+    console.log(`    ${paint.slate(String(i + 1).padStart(2))}  ${m.label}${m.group ? paint.dim(` · ${m.group.provider ?? m.group.label}`) : ""}${mark}`);
+  });
+  const rl = createInterface({ input: process.stdin, output: process.stdout });
+  const answer = (await rl.question(`
+  Pick a number ${paint.dim("(Enter keeps the current one)")}: `)).trim();
+  rl.close();
+  const pick = models[Number(answer) - 1];
+  if (pick) {
+    saveConfig({ model: pick.id });
+    say.ok(`Default model: ${paint.cyan(pick.id)}`);
+  }
 }
 
 function driver(headed = flags.headed!) {
@@ -104,6 +155,7 @@ function driver(headed = flags.headed!) {
     inlineLimit: Number(flags["inline-limit"]),
     uploadDir: process.env.CORTANA_UPLOAD_DIR ?? "cortana",
     log: dim,
+    onModels: cacheModels,
   });
 }
 
@@ -118,8 +170,11 @@ async function login() {
     if (!isLoginUrl(page.url()) && (await page.locator(SEL.composer).isVisible().catch(() => false))) {
       await page.waitForTimeout(2_000);
       await saveCookies(ctx);
+      const models = await discoverModels(page).catch(() => []);
+      cacheModels(models);
       await ctx.close();
       say.ok(`Signed in. Session saved to ${paint.dim(HOME)}`);
+      await chooseModel(models);
       return;
     }
     await page.waitForTimeout(1_000);
@@ -139,6 +194,7 @@ async function serve() {
   say.ok(`Online at ${paint.cyan(base)}`);
   say.kv("anthropic", `${base}/v1/messages`);
   say.kv("openai", `${base}/v1/chat/completions`);
+  say.kv("model", `${defaultModel()}${d.models().length ? paint.dim(`  (${d.models().length} offered, see /v1/models)`) : ""}`);
   if (apiKey) say.kv("auth", "CORTANA_API_KEY required");
   console.log();
   say.info(paint.slate("Waiting for requests. Ctrl+C to stop."));
@@ -160,7 +216,7 @@ async function doctor() {
   try {
     await d.start();
     const res = await d.check();
-    const label: Record<string, string> = { signedIn: "signed in", composer: "chat composer", fileInput: "file upload" };
+    const label: Record<string, string> = { signedIn: "signed in", composer: "chat composer", fileInput: "file upload", modelPicker: "model picker" };
     for (const [k, v] of Object.entries(res)) (v ? say.ok : say.error)(`${(label[k] ?? k).padEnd(14)} ${v ? paint.slate("ok") : paint.red("missing")}`);
     console.log();
     if (Object.values(res).every(Boolean)) say.ok(paint.bold("Ready"));
@@ -168,6 +224,36 @@ async function doctor() {
   } finally {
     await d.stop();
   }
+}
+
+async function models() {
+  banner("models");
+  const d = driver();
+  try {
+    await d.start();
+    printModels(d.models(), defaultModel());
+  } finally {
+    await d.stop();
+  }
+}
+
+async function model(id?: string) {
+  banner("model");
+  const known = cachedModels();
+  if (!id) {
+    if (known.length) printModels(known, defaultModel());
+    else say.info(`Default model: ${paint.cyan(defaultModel())}. Run ${paint.cyan("cortana models")} to see what Copilot offers.`);
+    return;
+  }
+  const want = id.toLowerCase();
+  if (known.length && !known.some((m) => m.id === want)) {
+    say.error(`Copilot didn't offer ${paint.cyan(want)} last time it was checked.`);
+    printModels(known, defaultModel());
+    process.exit(2);
+  }
+  saveConfig({ model: want });
+  say.ok(`Default model: ${paint.cyan(want)}`);
+  say.info(paint.slate("A running gateway picks this up when restarted (cortana stop)."));
 }
 
 async function ask(prompt: string) {
@@ -205,6 +291,8 @@ try {
   else if (cmd === "launch") await launchCmd(positionals[1]);
   else if (cmd === "stop") await stopGateway();
   else if (cmd === "doctor") await doctor();
+  else if (cmd === "models") await models();
+  else if (cmd === "model") await model(positionals[1]);
   else if (cmd === "ask") await ask(positionals.slice(1).join(" ") || "Say hello.");
   else {
     banner();
