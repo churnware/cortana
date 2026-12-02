@@ -5,8 +5,8 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { CHAT_URL, HOME, LoginRequiredError, firstPage, isLoginUrl, launch, saveCookies } from "./context.ts";
 import { currentModelLabel, discoverModels, selectModel } from "./models.ts";
-import { COPILOT_UPLOAD_PATH, SEL, SERVICE_ERROR } from "./selectors.ts";
-import { CopilotBusyError } from "../core/types.ts";
+import { COPILOT_UPLOAD_PATH, MODEL_LIMIT, SEL, SERVICE_ERROR, splitModelLimit } from "./selectors.ts";
+import { CopilotBusyError, CopilotModelLimitError } from "../core/types.ts";
 
 const DEBUG = !!process.env.CORTANA_DEBUG;
 
@@ -77,6 +77,8 @@ export class CopilotDriver implements ChatBackend {
   /** Session subfolder for uploads; requests without a harness session share one per run. */
   private readonly runFolder = `cortana-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-")}`;
   private uploadFolder = this.runFolder;
+  /** Models whose daily allowance Copilot said is used up, with when to try them again. */
+  private exhausted = new Map<string, number>();
 
   constructor(private opts: DriverOptions) {
     this.log = opts.log ?? (() => {});
@@ -136,7 +138,8 @@ export class CopilotDriver implements ChatBackend {
       if (fresh) {
         await this.openChat();
         await this.setWorkIq(0);
-        if (opts.model) await this.pickModel(opts.model);
+        if (opts.model && this.spent(opts.model.id)) this.log(`${opts.model.label} is used up for today; using Copilot's Auto`);
+        else if (opts.model) await this.pickModel(opts.model);
         this.chat = { id: ++this.chatSeq, url: "", model };
       }
       const id = this.chat.id;
@@ -209,6 +212,25 @@ export class CopilotDriver implements ChatBackend {
     this.log(now === String(want) ? `Work IQ ${want ? "on" : "off"}` : "could not switch Work IQ");
   }
 
+  /** Copilot said this model's daily allowance is used up, and "tomorrow" has not come yet. */
+  private spent(model: string): boolean {
+    const until = this.exhausted.get(model);
+    if (until === undefined) return false;
+    if (Date.now() < until) return true;
+    this.exhausted.delete(model);
+    return false;
+  }
+
+  /** Remember the open chat's model as used up until the next local midnight (then simply try again). */
+  private markSpent(name: string): void {
+    const model = this.chat.model;
+    if (!model || this.exhausted.has(model)) return;
+    const midnight = new Date();
+    midnight.setHours(24, 0, 0, 0);
+    this.exhausted.set(model, midnight.getTime());
+    this.log(`Copilot says today's ${name} allowance is used up; using Auto until tomorrow`);
+  }
+
   /** Choose the model for the chat just opened. Copilot resets the picker to Auto in every new chat. */
   private async pickModel(model: ModelInfo): Promise<void> {
     if (await selectModel(this.page!, model)) {
@@ -240,7 +262,7 @@ export class CopilotDriver implements ChatBackend {
     const before = await page.locator(SEL.copyResponse).count();
     // In a continued chat the previous reply is still on screen; it must not count as the new one.
     const prevText = before ? await page.locator(SEL.lastReply).last().innerText({ timeout: 1_000 }).catch(() => "") : "";
-    const errorsBefore = await this.serviceErrors();
+    const noticesBefore = await this.notices();
     const t0 = Date.now();
 
     const files = attachments.map((a) => ({ name: a.name, mimeType: a.mimeType, buffer: Buffer.from(a.data) }));
@@ -260,6 +282,9 @@ export class CopilotDriver implements ChatBackend {
     let sawStop = false;
     let stableSince = 0;
     let lastText = "";
+    /** When Copilot's "you've used today's <model> access" notice appeared, if it did. */
+    let limitAt = 0;
+    let limitName = "";
     while (true) {
       if (signal?.aborted) {
         await page.locator(SEL.stopButton).first().click({ timeout: 2_000 }).catch(() => {});
@@ -288,12 +313,26 @@ export class CopilotDriver implements ChatBackend {
       const stopping = (await page.locator(SEL.stopButton).count()) > 0;
       if (stopping) sawStop = true;
       // "We're currently experiencing high traffic": no reply is coming, so don't wait out the timeout.
-      if (!stopping && (!text || text === prevText) && (await this.serviceErrors()) > errorsBefore) {
+      const notices = await this.notices();
+      if (!stopping && (!text || text === prevText) && notices.busy > noticesBefore.busy) {
         const shot = join(HOME, "busy.png");
         await page.screenshot({ path: shot }).catch(() => {});
         this.log(`Copilot reported high traffic (screenshot: ${shot})`);
         this.chat = { id: 0, url: "", model: "" };
         throw new CopilotBusyError();
+      }
+      // "You've used today's <model> access. You are now using Auto.": Auto may still answer, so
+      // keep waiting a little; if nothing comes, fail so the turn is retried on Auto.
+      if (notices.limit > noticesBefore.limit && !limitAt) {
+        limitAt = Date.now();
+        limitName = notices.model || "the chosen model";
+        this.markSpent(limitName);
+      }
+      if (limitAt && !stopping && (!text || text === prevText) && Date.now() - limitAt > 10_000) {
+        const shot = join(HOME, "model-limit.png");
+        await page.screenshot({ path: shot }).catch(() => {});
+        this.log(`no reply after the model-limit notice (screenshot: ${shot})`);
+        throw new CopilotModelLimitError(limitName);
       }
       const copied = (await page.locator(SEL.copyResponse).count()) > before;
       const stable = Date.now() - stableSince;
@@ -305,7 +344,14 @@ export class CopilotDriver implements ChatBackend {
     }
 
     const hasCopy = (await page.locator(SEL.copyResponse).count()) > before;
-    const markdown = (hasCopy ? await this.copyLastReply() : null) ?? lastText;
+    let markdown = (hasCopy ? await this.copyLastReply() : null) ?? lastText;
+    // The notice can also land in the reply itself, alone or ahead of Auto's answer.
+    const limit = splitModelLimit(markdown);
+    if (limit) {
+      this.markSpent(limit.model);
+      if (!limit.rest) throw new CopilotModelLimitError(limit.model);
+      markdown = limit.rest;
+    }
     if (!hasCopy) {
       this.log(`no copy button; using page text (refusal?): ${lastText.slice(0, 80)}`);
       this.saved.delete(this.chat.id);
@@ -329,21 +375,40 @@ export class CopilotDriver implements ChatBackend {
     return markdown;
   }
 
-  /** How many of Copilot's "high traffic" bubbles the page shows (outside replies and the composer). */
-  private serviceErrors(): Promise<number> {
+  /**
+   * Copilot's status bubbles on the page (outside replies and the composer): "high traffic" ones,
+   * and "you've used today's <model> access" ones with the model the last of those names.
+   */
+  private notices(): Promise<{ busy: number; limit: number; model: string }> {
     return this.page!.evaluate(
-      ({ source, flags, skip }) => {
-        const re = new RegExp(source, flags);
+      ({ busySrc, limitSrc, flags, skip }) => {
+        const busyRe = new RegExp(busySrc, flags);
+        const limitRe = new RegExp(limitSrc, flags);
+        const limits = new Set<Element>();
+        let busy = 0;
+        let model = "";
         const walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
-        let n = 0;
         for (let t = walk.nextNode(); t; t = walk.nextNode()) {
           const v = t.nodeValue?.trim();
-          if (v && v.length < 200 && re.test(v) && !t.parentElement?.closest(skip)) n++;
+          if (!v || v.length >= 200 || t.parentElement?.closest(skip)) continue;
+          if (busyRe.test(v)) busy++;
+          // The model name may be in its own element (bold), so look a few levels up for the sentence.
+          let el = t.parentElement;
+          for (let up = 0; el && up < 3; up++, el = el.parentElement) {
+            const s = el.textContent?.trim() ?? "";
+            if (s.length > 300) break;
+            const m = limitRe.exec(s);
+            if (m) {
+              limits.add(el);
+              model = m[1]!.trim();
+              break;
+            }
+          }
         }
-        return n;
+        return { busy, limit: limits.size, model };
       },
-      { source: SERVICE_ERROR.source, flags: SERVICE_ERROR.flags, skip: `${SEL.replyMarkdown}, ${SEL.composer}` },
-    ).catch(() => 0);
+      { busySrc: SERVICE_ERROR.source, limitSrc: MODEL_LIMIT.source, flags: "i", skip: `${SEL.replyMarkdown}, ${SEL.composer}` },
+    ).catch(() => ({ busy: 0, limit: 0, model: "" }));
   }
 
   private async type(text: string): Promise<void> {

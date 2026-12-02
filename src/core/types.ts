@@ -61,6 +61,17 @@ export class CopilotBusyError extends Error {
   }
 }
 
+/**
+ * Copilot said the requested model's daily allowance is used up and gave no reply. The driver
+ * remembers the model as exhausted, so a retry runs on Copilot's Auto instead.
+ */
+export class CopilotModelLimitError extends Error {
+  constructor(readonly model: string) {
+    super(`Copilot's daily allowance for ${model} is used up`);
+    this.name = "CopilotModelLimitError";
+  }
+}
+
 export type StopReason = "end_turn" | "tool_use";
 
 export interface Completion {

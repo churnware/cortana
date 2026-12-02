@@ -2,10 +2,11 @@
  * Copilot's model picker, harness-neutral: the named models it offers, how a requested model name
  * maps onto one of them, and how reasoning effort is phrased in the prompt.
  *
- * The picker also offers routing modes (Auto, Quick response, Think deeper). cortana never uses
- * them: which model they run is opaque and varies, so it always selects a named model (e.g.
- * GPT-6.2 Sol, in a "GPT" submenu). The picker resets in every new chat, so the driver selects the
- * model again each time it opens one.
+ * The picker offers models in submenus (e.g. GPT-6.2 Sol, under "GPT") and, at its top level,
+ * Copilot's own choices (Auto, Quick response, Think deeper), whose underlying model varies. All are
+ * offered to clients as models; submenu models come first and are the default. Copilot's own ones
+ * matter most once a submenu model's daily allowance is used up. The picker resets in every new chat, so the driver selects
+ * the model again each time it opens one.
  */
 
 export type Effort = "low" | "medium" | "high";
@@ -18,8 +19,10 @@ export interface ModelInfo {
   description?: string;
   /** data-testid of the radio item (shared by every model of a submenu). */
   testId: string;
-  /** Submenu that holds the model (e.g. { label: "GPT", provider: "OpenAI" }). */
+  /** Submenu that holds the model (e.g. { label: "GPT", provider: "OpenAI" }); { label: "Copilot" } for top-level ones. */
   group: { label: string; provider?: string; testId: string };
+  /** Sits at the picker's top level (Auto, Quick response, Think deeper) rather than in a submenu. */
+  topLevel?: boolean;
 }
 
 /** The id clients send to mean "whatever cortana is configured to use". */

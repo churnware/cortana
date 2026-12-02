@@ -178,13 +178,16 @@ ANTHROPIC_BASE_URL=http://127.0.0.1:4141 ANTHROPIC_AUTH_TOKEN=cortana ANTHROPIC_
 
 ## Models
 
-cortana always runs a named Copilot model (e.g. **GPT-6.2 Sol**). It never uses Copilot's routing
-modes (**Auto**, **Quick response**, **Think deeper**), because which model those run is opaque and
-varies from turn to turn. Which models you get depends on your plan, so cortana reads them from the
-picker instead of hard-coding them:
+cortana runs a named Copilot model (e.g. **GPT-6.2 Sol**) by default. Copilot's own choices
+**Auto**, **Quick response** and **Think deeper** are offered as models too (`ct-auto`,
+`ct-quick-response`, `ct-think-deeper`); which model they run is up to Copilot and varies, but they
+keep working once a named model's daily allowance is used up. When Copilot says that ("You've used
+today's GPT 6.2 Sol access. You are now using Auto."), cortana switches that model's requests to Auto
+until the next day and retries the turn if no reply came. Which models you get depends on your plan,
+so cortana reads them from the picker instead of hard-coding them:
 
 ```sh
-cortana models              # the named models Copilot offers you; ● marks the default
+cortana models              # the models Copilot offers you; ● marks the default
 cortana model ct-gpt-6.2-sol   # set the default (saved in ~/.cortana/config.json)
 cortana serve -m ct-gpt-6      # override for one run (or CORTANA_MODEL)
 ```

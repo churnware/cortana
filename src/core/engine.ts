@@ -3,7 +3,7 @@ import { ChatMemory } from "./memory.ts";
 import { modelList, resolveModel, type ModelPolicy } from "./models.ts";
 import { renderDelta, renderEmptyNudge, renderPrompt, renderRepair, type PromptOptions } from "./prompt.ts";
 import { parseReply } from "./toolparse.ts";
-import { CopilotBusyError, type ChatBackend, type ChatRequest, type Completion } from "./types.ts";
+import { CopilotBusyError, CopilotModelLimitError, type ChatBackend, type ChatRequest, type Completion } from "./types.ts";
 
 export interface EngineOptions {
   prompt?: PromptOptions;
@@ -41,10 +41,18 @@ export function createEngine(backend: ChatBackend, cfg: EngineOptions = {}): Eng
 
   /** Copilot's "high traffic" bubble usually clears within seconds: retry in a fresh chat, then give up. */
   async function complete(req: ChatRequest, opts: CompleteOptions = {}): Promise<Completion> {
+    let limitRetried = false;
     for (let attempt = 0; ; attempt++) {
       try {
         return await turn(req, opts);
       } catch (e) {
+        // The backend now knows the model is spent and opens the retry on Auto; no need to wait.
+        if (e instanceof CopilotModelLimitError && !limitRetried && !opts.signal?.aborted) {
+          limitRetried = true;
+          attempt--;
+          log(`${e.message}; retrying on Copilot's Auto`);
+          continue;
+        }
         const wait = busyRetryMs[attempt];
         if (!(e instanceof CopilotBusyError) || wait === undefined || opts.signal?.aborted) throw e;
         log(`Copilot is busy; retrying in ${wait / 1000}s`);

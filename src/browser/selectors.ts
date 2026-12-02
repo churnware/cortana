@@ -21,11 +21,13 @@ export const SEL = {
   workIqSwitch: '[role=switch][aria-label="Work IQ"]',
   /** Any open menu (Copilot also keeps hidden ones in the DOM). */
   openMenu: "[role=menu]:visible",
-  /**
-   * Picker submenus (e.g. "GPT / OpenAI"); their models are radios with the same data-testid. The
-   * picker's top level holds routing modes (Auto, Quick response, Think deeper), which cortana skips.
-   */
+  /** Picker submenus (e.g. "GPT / OpenAI"); their models are radios with the same data-testid. */
   modelSubmenu: '[role=menu]:visible [role=menuitem][aria-haspopup][data-testid^="gptSubMenuModelTrigger-"]',
+  /**
+   * Models at the picker's top level: Auto ("-Magic"), Quick response, Think deeper ("-Reasoning").
+   * Only valid while no submenu is open: submenu models are radios too.
+   */
+  topLevelModel: '[role=menu]:visible [role=menuitemradio]:not([aria-haspopup])',
 } as const;
 
 /**
@@ -33,6 +35,27 @@ export const SEL = {
  * has no Copy button and is not a markdown reply, so it is matched as a whole text node.
  */
 export const SERVICE_ERROR = /^we(?:['’]?re| are) currently experiencing high traffic\b.{0,80}$/i;
+
+/**
+ * Start of the notice Copilot shows when the chosen model's daily allowance is used up (seen Dec 2026):
+ * "You've used today's GPT 6.2 Sol access. You are now using Auto. GPT 6.2 Sol will be available
+ * again tomorrow." Copilot then answers (if at all) with Auto. Group 1 is the model's name.
+ */
+export const MODEL_LIMIT = /^you(?:['’]ve| have) used (?:up )?today['’]s (.+?) access\b/i;
+
+/**
+ * Pull a leading model-limit notice off a reply. Returns null when there is none; otherwise the
+ * model it names and whatever reply text follows the notice (empty when the notice was all of it).
+ */
+export function splitModelLimit(text: string): { model: string; rest: string } | null {
+  const t = text.trim();
+  const m = MODEL_LIMIT.exec(t);
+  if (!m) return null;
+  // The notice is one short paragraph; anything after its first blank line is the actual reply.
+  const para = t.split(/\n\s*\n/, 1)[0]!;
+  if (para.length > 300) return null;
+  return { model: m[1]!.trim(), rest: t.slice(para.length).trim() };
+}
 
 /**
  * Graph path Copilot uploads documents to (its default OneDrive uploads folder). cortana rewrites

@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import { createEngine } from "../src/core/engine.ts";
 import type { ChatRequest, Completion, Message } from "../src/core/types.ts";
-import { BUSY, MockBackend } from "./mock.ts";
-import { CopilotBusyError } from "../src/core/types.ts";
+import { BUSY, LIMIT, MockBackend } from "./mock.ts";
+import { CopilotBusyError, CopilotModelLimitError } from "../src/core/types.ts";
 
 const req: ChatRequest = {
   model: "m",
@@ -59,6 +59,25 @@ test("a busy Copilot is retried in a fresh chat", async () => {
 test("a busy Copilot fails fast once retries run out", async () => {
   const b = new MockBackend([BUSY, BUSY]);
   await expect(createEngine(b, { busyRetryMs: [0] }).complete(req)).rejects.toBeInstanceOf(CopilotBusyError);
+});
+
+test("a used-up model is retried once, right away, in a fresh chat", async () => {
+  const b = new MockBackend([LIMIT, "Done."]);
+  const c = await createEngine(b, { busyRetryMs: [] }).complete(req);
+  expect(c.text).toBe("Done.");
+  expect(b.chats.map((x) => x.fresh)).toEqual([true, true]);
+});
+
+test("a used-up model fails if the retry hits the limit too", async () => {
+  const b = new MockBackend([LIMIT, LIMIT]);
+  await expect(createEngine(b, { busyRetryMs: [0] }).complete(req)).rejects.toBeInstanceOf(CopilotModelLimitError);
+});
+
+test("a used-up model and a busy Copilot each get their own retries", async () => {
+  const b = new MockBackend([LIMIT, BUSY, "Done."]);
+  const c = await createEngine(b, { busyRetryMs: [0] }).complete(req);
+  expect(c.text).toBe("Done.");
+  expect(b.chats).toHaveLength(3);
 });
 
 describe("chat continuation", () => {

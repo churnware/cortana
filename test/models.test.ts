@@ -49,11 +49,23 @@ test("ct- ids and bare ids name the same model", () => {
 test("alias and unknown names use the default, else the first named model", () => {
   expect(resolveModel("cortana", CATALOG, { model: "gpt-6.2-sol" }).model?.id).toBe("gpt-6.2-sol");
   expect(resolveModel("claude-haiku-4-5", CATALOG, { model: "gpt-6.2-sol" }).model?.id).toBe("gpt-6.2-sol");
-  // routing modes are never chosen, even if asked for by name
+  // a name the picker doesn't offer falls back to the default
   expect(resolveModel("think-deeper", CATALOG, { model: "gpt-6.2-sol" }).model?.id).toBe("gpt-6.2-sol");
   expect(resolveModel("cortana", CATALOG, { model: "gpt-9" }).model?.id).toBe("gpt-6");
   expect(resolveModel("cortana", CATALOG).model?.id).toBe("gpt-6");
   expect(resolveModel("cortana", []).model).toBeUndefined();
+});
+
+test("Copilot's top-level choices can be requested like any model, but are never the fallback", () => {
+  const top = { label: "Copilot", provider: "Microsoft", testId: "" };
+  const all: ModelInfo[] = [
+    ...CATALOG,
+    { id: "auto", label: "Auto", testId: "gptSubMenuModelTrigger-Magic", group: top, topLevel: true },
+    { id: "think-deeper", label: "Think deeper", testId: "gptSubMenuModelTrigger-Reasoning", group: top, topLevel: true },
+  ];
+  expect(resolveModel("ct-think-deeper", all, { model: "gpt-6.2-sol" }).model?.label).toBe("Think deeper");
+  expect(resolveModel("ct-auto", all).model?.id).toBe("auto");
+  expect(resolveModel("cortana", all).model?.id).toBe("gpt-6");
 });
 
 test("effort is stated in the opening prompt only when given", () => {

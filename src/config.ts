@@ -32,7 +32,7 @@ export function saveConfig(patch: Config): Config {
   return next;
 }
 
-/** Named models only (caches from older versions also held Copilot's routing modes). */
+/** Models with a picker group (caches from older versions also held group-less entries). */
 export const cachedModels = (): ModelInfo[] => readJson<ModelInfo[]>(MODELS_FILE, []).filter((m) => m.group);
 
 export function cacheModels(models: ModelInfo[]): void {

@@ -1,8 +1,10 @@
 import type { ModelInfo } from "../src/core/models.ts";
-import { CopilotBusyError, type Attachment, type ChatBackend, type ChatHandle, type WithChatOptions } from "../src/core/types.ts";
+import { CopilotBusyError, CopilotModelLimitError, type Attachment, type ChatBackend, type ChatHandle, type WithChatOptions } from "../src/core/types.ts";
 
 /** Scripted reply that makes the mock fail the way an overloaded Copilot does. */
 export const BUSY = "<<copilot busy>>";
+/** Scripted reply that makes the mock fail the way Copilot does once a model's daily allowance is spent. */
+export const LIMIT = "<<model limit>>";
 
 /**
  * Scripted backend with the same chat semantics as the browser driver: any earlier chat can be
@@ -49,6 +51,7 @@ export class MockBackend implements ChatBackend {
           const reply = this.replies.shift();
           if (reply === undefined) throw new Error("MockBackend: no reply left");
           if (reply === BUSY) throw new CopilotBusyError();
+          if (reply === LIMIT) throw new CopilotModelLimitError("GPT 6.2 Sol");
           return reply;
         },
       });
