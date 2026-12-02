@@ -127,7 +127,19 @@ function typeOf(s: JSONSchema, depth = 0): string {
   return t ?? "any";
 }
 
-function renderTranscript(messages: Message[], o: Required<PromptOptions>, budget: number): string {
+/** Harnesses often send several user messages in a row (request + context notices): merge them. */
+export function mergeUserRuns(messages: Message[]): Message[] {
+  const out: Message[] = [];
+  for (const m of messages) {
+    const prev = out.at(-1);
+    if (m.role === "user" && prev?.role === "user") out[out.length - 1] = { role: "user", content: `${prev.content}\n\n${m.content}` };
+    else out.push(m);
+  }
+  return out;
+}
+
+function renderTranscript(all: Message[], o: Required<PromptOptions>, budget: number): string {
+  const messages = mergeUserRuns(all);
   const recentFrom = Math.max(0, messages.length - o.recentTurns);
   const rendered = messages.map((m, i) => renderMessage(m, i >= recentFrom ? o.maxToolResult : o.maxOldToolResult));
 
@@ -173,10 +185,11 @@ export function renderCall(c: ToolCall): string {
 
 function renderTail(useTools: boolean, choice: ToolChoice): string {
   const ask = useTools
-    ? `Please reply to my latest message. If you need me to run something, use ${TOOL_TAG} blocks and stop ` +
+    ? "Please continue with my most recent request in the conversation above (context notes I pasted " +
+      `alongside it are just background). If you need me to run something, use ${TOOL_TAG} blocks and stop ` +
       "there; otherwise just answer." +
       (choice === "required" || typeof choice === "object" ? " This time an action is needed." : "")
-    : "Please reply to my latest message.";
+    : "Please continue with my most recent request in the conversation above.";
   return section("Your turn", ask);
 }
 

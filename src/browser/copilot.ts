@@ -1,5 +1,6 @@
 import type { BrowserContext, Page } from "playwright";
 import type { ChatBackend, ChatHandle } from "../core/types.ts";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { CHAT_URL, HOME, LoginRequiredError, firstPage, isLoginUrl, launch, saveCookies } from "./context.ts";
 import { SEL } from "./selectors.ts";
@@ -145,6 +146,13 @@ export class CopilotDriver implements ChatBackend {
     const hasCopy = (await page.locator(SEL.copyResponse).count()) > before;
     const markdown = (hasCopy ? await this.copyLastReply() : null) ?? lastText;
     if (!hasCopy) this.log(`no copy button; using page text (refusal?): ${lastText.slice(0, 80)}`);
+    if (DEBUG) {
+      const dir = join(HOME, "debug");
+      mkdirSync(dir, { recursive: true });
+      const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+      writeFileSync(join(dir, `${stamp}-prompt.md`), prompt);
+      writeFileSync(join(dir, `${stamp}-reply.md`), markdown);
+    }
     this.log(`reply ${markdown.length.toLocaleString()} chars in ${((Date.now() - t0) / 1000).toFixed(1)}s`);
     o.onText?.(markdown);
     if (this.ctx) await saveCookies(this.ctx).catch(() => {});

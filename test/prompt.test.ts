@@ -56,7 +56,9 @@ test("description clipped to budget", () => {
 });
 
 test("old messages elided when over budget, first and recent kept", () => {
-  const messages = Array.from({ length: 30 }, (_, i) => ({ role: "user" as const, content: `msg${i} ` + "x".repeat(500) }));
+  const messages = Array.from({ length: 30 }, (_, i) =>
+    i % 2 ? { role: "assistant" as const, content: `msg${i} ` + "x".repeat(500) } : { role: "user" as const, content: `msg${i} ` + "x".repeat(500) },
+  );
   const p = renderPrompt({ ...base, messages }, { maxChars: 8_000, recentTurns: 4 });
   expect(p).toContain("msg0 ");
   expect(p).toContain("msg29 ");
@@ -69,4 +71,16 @@ test("clipMiddle keeps head and tail", () => {
   expect(s.startsWith("aaa")).toBe(true);
   expect(s.endsWith("bbb")).toBe(true);
   expect(s).toContain("chars omitted");
+});
+
+test("consecutive user messages are merged into one turn", () => {
+  const p = renderPrompt({
+    ...base,
+    messages: [
+      { role: "user", content: "What is the version?" },
+      { role: "user", content: "# Environment\ncwd: /x" },
+    ],
+  });
+  expect(p).toContain("[ME]\nWhat is the version?\n\n# Environment\ncwd: /x");
+  expect(p.match(/\[ME\]/g)).toHaveLength(1);
 });
