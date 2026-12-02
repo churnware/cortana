@@ -3,7 +3,7 @@ import { parseArgs } from "node:util";
 import { CopilotDriver } from "./browser/copilot.ts";
 import { CHAT_URL, HOME, LoginRequiredError, firstPage, isLoginUrl, launch, saveCookies } from "./browser/context.ts";
 import { SEL } from "./browser/selectors.ts";
-import { complete } from "./core/engine.ts";
+import { DEFAULT_CHAT_BUDGET, createEngine } from "./core/engine.ts";
 import { createServer } from "./server.ts";
 import { banner, paint, say } from "./ui.ts";
 
@@ -15,6 +15,7 @@ const { values: flags, positionals } = parseArgs({
     host: { type: "string", default: process.env.CORTANA_HOST ?? "127.0.0.1" },
     headed: { type: "boolean", default: false },
     "inline-limit": { type: "string", default: process.env.CORTANA_INLINE_LIMIT ?? "100000" },
+    "chat-budget": { type: "string", default: process.env.CORTANA_CHAT_BUDGET ?? String(DEFAULT_CHAT_BUDGET) },
     help: { type: "boolean", short: "h" },
   },
 });
@@ -32,13 +33,20 @@ const HELP = `${paint.bold("usage")}  cortana <command> [options]
   ${paint.dim("--host")}            bind address (127.0.0.1)
   ${paint.dim("--headed")}          show the browser
   ${paint.dim("--inline-limit")}    upload prompts longer than this as a file (100000)
+  ${paint.dim("--chat-budget")}     chars one Copilot chat may hold before starting fresh; 0 = always fresh (${DEFAULT_CHAT_BUDGET})
 `;
+
+const dim = (m: string) => say.log(paint.dim(m));
+
+function engineFor(d: CopilotDriver) {
+  return createEngine(d, { chatBudget: Number(flags["chat-budget"]), log: dim });
+}
 
 function driver(headed = flags.headed!) {
   return new CopilotDriver({
     headless: !headed,
     inlineLimit: Number(flags["inline-limit"]),
-    log: (m) => say.log(paint.dim(m)),
+    log: dim,
   });
 }
 
@@ -69,7 +77,7 @@ async function serve() {
   await d.start();
   const port = Number(flags.port);
   const apiKey = process.env.CORTANA_API_KEY;
-  const server = createServer(d, { port, hostname: flags.host, apiKey, log: say.log });
+  const server = createServer(engineFor(d), { port, hostname: flags.host, apiKey, log: say.log });
   const base = `http://${flags.host}:${server.port}`;
   say.ok(`Online at ${paint.cyan(base)}`);
   say.kv("anthropic", `${base}/v1/messages`);
@@ -105,23 +113,19 @@ async function ask(prompt: string) {
   await d.start();
   try {
     const t0 = Date.now();
-    const c = await complete(
-      {
-        model: "cortana",
-        system: "",
-        toolChoice: "auto",
-        messages: [{ role: "user", content: prompt }],
-        tools: [
-          {
-            name: "Bash",
-            description: "Run a shell command and return its output.",
-            parameters: { type: "object", properties: { command: { type: "string" } }, required: ["command"] },
-          },
-        ],
-      },
-      d,
-      { log: (m) => say.log(paint.dim(m)) },
-    );
+    const c = await engineFor(d).complete({
+      model: "cortana",
+      system: "",
+      toolChoice: "auto",
+      messages: [{ role: "user", content: prompt }],
+      tools: [
+        {
+          name: "Bash",
+          description: "Run a shell command and return its output.",
+          parameters: { type: "object", properties: { command: { type: "string" } }, required: ["command"] },
+        },
+      ],
+    });
     if (c.text) console.log("\n" + c.text + "\n");
     for (const t of c.toolCalls) say.info(`${paint.violet(t.name)} ${JSON.stringify(t.arguments)}`);
     say.log(paint.dim(`${c.stopReason} · ${((Date.now() - t0) / 1000).toFixed(1)}s`));

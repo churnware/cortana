@@ -45,11 +45,24 @@ export function renderPrompt(req: ChatRequest, opts: PromptOptions = {}): string
   if (req.system.trim()) head.push(section("Guidelines from my coding tool", req.system.trim()));
 
   const headText = head.join("\n\n");
-  const tail = renderTail(useTools, req.toolChoice);
+  const tail = renderTail(req.messages, useTools, req.toolChoice);
   const budget = Math.max(2_000, o.maxChars - headText.length - tail.length);
   const transcript = renderTranscript(req.messages, o, budget);
 
   return [headText, section("Our conversation so far", transcript), tail].join("\n\n");
+}
+
+/**
+ * Follow-up message for a chat that already holds the earlier conversation: only the messages
+ * that arrived since our last reply (tool results, new user input) plus the closing ask.
+ */
+export function renderDelta(delta: Message[], req: ChatRequest, opts: PromptOptions = {}): string {
+  const o = { ...DEFAULTS, ...opts };
+  const useTools = req.tools.length > 0 && req.toolChoice !== "none";
+  const body = mergeUserRuns(delta)
+    .map((m) => renderMessage(m, o.maxToolResult, o.maxCallArg))
+    .join("\n\n");
+  return [body, renderTail(req.messages, useTools, req.toolChoice)].join("\n\n");
 }
 
 /** Follow-up message used when the previous reply contained a malformed tool call. */
@@ -210,14 +223,37 @@ export function renderCall(c: ToolCall): string {
   return `${FENCE}${TOOL_TAG}\n${JSON.stringify({ name: c.name, arguments: c.arguments })}\n${FENCE}`;
 }
 
-function renderTail(useTools: boolean, choice: ToolChoice): string {
+function renderTail(messages: Message[], useTools: boolean, choice: ToolChoice): string {
+  const request = latestRequest(messages);
+  const quoted = request
+    ? `My current request, quoted from above:\n\n${request.replace(/^/gm, "> ")}\n\n`
+    : "";
   const ask = useTools
-    ? "Please continue with my most recent request in the conversation above (context notes I pasted " +
-      `alongside it are just background). If you need me to run something, use ${TOOL_TAG} blocks and stop ` +
-      "there; otherwise just answer." +
+    ? "Please continue working on it (context notes I pasted alongside it are just background). " +
+      `If you need me to run something, use ${TOOL_TAG} blocks and stop there; otherwise just answer.` +
       (choice === "required" || typeof choice === "object" ? " This time an action is needed." : "")
-    : "Please continue with my most recent request in the conversation above.";
-  return section("Your turn", ask);
+    : "Please continue working on it.";
+  return section("Your turn", quoted + ask);
+}
+
+const REMINDER = /<system-reminder>[\s\S]*?<\/system-reminder>/g;
+
+/**
+ * The user's latest actual request: the first non-empty user message of the most recent run of
+ * user messages. Harnesses append context notices (environment, reminders) after the request,
+ * which would otherwise look like the "latest message" to Copilot.
+ */
+export function latestRequest(messages: Message[], max = 2_000): string | null {
+  let end = messages.length - 1;
+  while (end >= 0 && messages[end]!.role !== "user") end--;
+  if (end < 0) return null;
+  let start = end;
+  while (start > 0 && messages[start - 1]!.role === "user") start--;
+  for (let i = start; i <= end; i++) {
+    const text = messages[i]!.content.replace(REMINDER, "").trim();
+    if (text) return clip(text, max);
+  }
+  return null;
 }
 
 function firstParagraphs(s: string, max: number): string {

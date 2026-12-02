@@ -1,7 +1,7 @@
 import { handleCountTokens, handleMessages } from "./api/anthropic.ts";
 import { handleChatCompletions } from "./api/openai.ts";
 import { json } from "./api/sse.ts";
-import type { ChatBackend } from "./core/types.ts";
+import type { Engine } from "./core/engine.ts";
 
 export interface ServerOptions {
   port: number;
@@ -12,7 +12,7 @@ export interface ServerOptions {
 
 export const MODELS = ["cortana", "copilot"];
 
-export function createServer(backend: ChatBackend, opts: ServerOptions) {
+export function createServer(engine: Engine, opts: ServerOptions) {
   const log = opts.log ?? (() => {});
   return Bun.serve({
     port: opts.port,
@@ -38,11 +38,11 @@ export function createServer(backend: ChatBackend, opts: ServerOptions) {
         if (req.method === "POST" && path === "/v1/messages/count_tokens") return await handleCountTokens(req);
         if (req.method === "POST" && path === "/v1/messages") {
           log(`→ anthropic ${url.search}`);
-          return await handleMessages(req, backend, log);
+          return await handleMessages(req, engine, log);
         }
         if (req.method === "POST" && path === "/v1/chat/completions") {
           log("→ openai");
-          return await handleChatCompletions(req, backend, log);
+          return await handleChatCompletions(req, engine, log);
         }
         return json({ error: { type: "not_found_error", message: `no route ${req.method} ${path}` } }, 404);
       } catch (e) {

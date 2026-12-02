@@ -1,7 +1,7 @@
-import { complete } from "../core/engine.ts";
+import type { Engine } from "../core/engine.ts";
 import { renderPrompt } from "../core/prompt.ts";
 import { newId } from "../core/toolparse.ts";
-import type { ChatBackend, ChatRequest, Message, ToolChoice } from "../core/types.ts";
+import type { ChatRequest, Message, ToolChoice } from "../core/types.ts";
 import { estimateTokens, json, sseStream } from "./sse.ts";
 
 type Block =
@@ -91,14 +91,14 @@ function choice(tc: AnthropicRequest["tool_choice"]): ToolChoice {
   }
 }
 
-export async function handleMessages(req: Request, backend: ChatBackend, log: (m: string) => void): Promise<Response> {
+export async function handleMessages(req: Request, engine: Engine, log: (m: string) => void): Promise<Response> {
   const body = (await req.json()) as AnthropicRequest;
   const core = toCore(body);
   const id = newId("msg_");
   const inputTokens = estimateTokens(renderPrompt(core));
 
   if (!body.stream) {
-    const c = await complete(core, backend, { idPrefix: "toolu_", signal: req.signal, log });
+    const c = await engine.complete(core, { idPrefix: "toolu_", signal: req.signal });
     const content: unknown[] = [];
     if (c.text) content.push({ type: "text", text: c.text });
     for (const t of c.toolCalls) content.push({ type: "tool_use", id: t.id, name: t.name, input: t.arguments });
@@ -135,10 +135,9 @@ export async function handleMessages(req: Request, backend: ChatBackend, log: (m
         },
       });
       const ping = setInterval(() => ev("ping", {}), 10_000);
-      const c = await complete(core, backend, {
+      const c = await engine.complete(core, {
         idPrefix: "toolu_",
         signal: req.signal,
-        log,
         onText: (delta) => {
           if (!textOpen) {
             ev("content_block_start", { index, content_block: { type: "text", text: "" } });

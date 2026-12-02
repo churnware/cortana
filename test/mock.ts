@@ -1,22 +1,41 @@
-import type { ChatBackend, ChatHandle } from "../src/core/types.ts";
+import type { ChatBackend, ChatHandle, WithChatOptions } from "../src/core/types.ts";
 
-/** Scripted backend: each send() pops the next reply and streams it in small chunks. */
+/**
+ * Scripted backend with the same chat semantics as the browser driver: resuming works only for
+ * the current chat, and a failed turn makes the chat unresumable.
+ */
 export class MockBackend implements ChatBackend {
   prompts: string[] = [];
-  chats = 0;
-  constructor(public replies: string[]) {}
+  /** For each withChat call: the chat id and whether it was fresh. */
+  chats: { id: number; fresh: boolean }[] = [];
+  private current = 0;
+  private seq = 0;
+  constructor(public replies: string[] = []) {}
 
-  async withChat<T>(fn: (chat: ChatHandle) => Promise<T>): Promise<T> {
-    this.chats++;
-    return fn({
-      send: async (prompt, opts) => {
-        this.prompts.push(prompt);
-        const reply = this.replies.shift();
-        if (reply === undefined) throw new Error("MockBackend: no reply left");
-        for (let i = 7; i < reply.length; i += 7) opts?.onText?.(reply.slice(0, i));
-        opts?.onText?.(reply);
-        return reply;
-      },
-    });
+  /** Simulate something else taking over the tab (another conversation, a reload). */
+  disturb() {
+    this.current = 0;
+  }
+
+  async withChat<T>(fn: (chat: ChatHandle) => Promise<T>, opts: WithChatOptions = {}): Promise<T> {
+    const fresh = !(opts.resume && opts.resume === this.current);
+    if (fresh) this.current = ++this.seq;
+    const id = this.current;
+    this.chats.push({ id, fresh });
+    try {
+      return await fn({
+        id,
+        fresh,
+        send: async (prompt) => {
+          this.prompts.push(prompt);
+          const reply = this.replies.shift();
+          if (reply === undefined) throw new Error("MockBackend: no reply left");
+          return reply;
+        },
+      });
+    } catch (e) {
+      this.current = 0;
+      throw e;
+    }
   }
 }

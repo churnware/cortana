@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { createServer } from "../src/server.ts";
+import { createEngine } from "../src/core/engine.ts";
 import { MockBackend } from "./mock.ts";
 
 const backend = new MockBackend([]);
@@ -7,7 +8,7 @@ let server: ReturnType<typeof createServer>;
 let base = "";
 
 beforeAll(() => {
-  server = createServer(backend, { port: 0 });
+  server = createServer(createEngine(backend), { port: 0 });
   base = `http://127.0.0.1:${server.port}`;
 });
 afterAll(() => server.stop(true));
@@ -102,4 +103,33 @@ test("count_tokens and models", async () => {
   expect(ct.input_tokens).toBeGreaterThan(10);
   const models = (await (await fetch(`${base}/v1/models`)).json()) as any;
   expect(models.data[0].id).toBe("cortana");
+});
+
+test("follow-ups continue the Copilot chat through both API formats", async () => {
+  const post = (path: string, body: unknown) => fetch(`${base}${path}`, { method: "POST", body: JSON.stringify(body) }).then((r) => r.json() as any);
+  const tools = anthropicBody(false).tools;
+
+  // Anthropic: echo the assistant content blocks back exactly as Claude Code does.
+  backend.replies.push(callReply, "Oslo is sunny.");
+  const a1 = { model: "cortana", max_tokens: 100, tools, messages: [{ role: "user", content: "weather in Oslo?" }] };
+  const r1 = await post("/v1/messages", a1);
+  const toolUse = r1.content.find((b: any) => b.type === "tool_use");
+  await post("/v1/messages", {
+    ...a1,
+    messages: [...a1.messages, { role: "assistant", content: r1.content }, { role: "user", content: [{ type: "tool_result", tool_use_id: toolUse.id, content: "sunny" }] }],
+  });
+  expect(backend.chats.at(-1)!.fresh).toBe(false);
+  expect(backend.prompts.at(-1)).toStartWith(`[RESULT of get_weather, id ${toolUse.id}]\nsunny`);
+
+  // OpenAI: arguments come back as a JSON string.
+  backend.replies.push(callReply, "Oslo is sunny.");
+  const o1 = { model: "cortana", tools: openaiBody(false).tools, messages: [{ role: "user", content: "weather in Oslo, openai?" }] };
+  const s1 = await post("/v1/chat/completions", o1);
+  const msg = s1.choices[0].message;
+  await post("/v1/chat/completions", {
+    ...o1,
+    messages: [...o1.messages, msg, { role: "tool", tool_call_id: msg.tool_calls[0].id, content: "sunny" }],
+  });
+  expect(backend.chats.at(-1)!.fresh).toBe(false);
+  expect(backend.prompts.at(-1)).toStartWith(`[RESULT of get_weather, id ${msg.tool_calls[0].id}]\nsunny`);
 });

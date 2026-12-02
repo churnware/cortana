@@ -8,9 +8,12 @@ coding agents. It drives `copilot.cloud.microsoft/chat` with Playwright and serv
 | Anthropic Messages | `POST /v1/messages` | Claude Code |
 | OpenAI Chat Completions | `POST /v1/chat/completions` | OpenCode, anything OpenAI-compatible |
 
-Copilot has no tool calling, so cortana emulates it. Each request is rendered into one prompt
-containing the tool catalog, a strict `tool_call` protocol and the transcript. Copilot's reply
-is parsed back into real `tool_use` / `tool_calls` blocks. Your harness runs the tools as usual.
+Copilot has no tool calling, so cortana emulates it. The first request of a task is rendered into
+one prompt containing the tool catalog, a `tool_call` protocol and the transcript. Copilot's reply
+is parsed back into real `tool_use` / `tool_calls` blocks, and your harness runs the tools as usual.
+Follow-ups that just extend the conversation (tool results, a new message) continue the same
+Copilot chat and send only what's new. Anything else (edited history, another conversation, an
+error) starts a fresh chat with the full prompt.
 
 ## Setup
 
@@ -68,6 +71,7 @@ ANTHROPIC_BASE_URL=http://127.0.0.1:4141 ANTHROPIC_AUTH_TOKEN=cortana ANTHROPIC_
 | `--host`, `CORTANA_HOST` | `127.0.0.1` | |
 | `--headed` | off | show the browser |
 | `--inline-limit`, `CORTANA_INLINE_LIMIT` | `100000` | longer prompts are uploaded as a file |
+| `--chat-budget`, `CORTANA_CHAT_BUDGET` | `150000` | chars one Copilot chat may hold before starting fresh; `0` = always fresh |
 | `CORTANA_API_KEY` | unset | require this key (`x-api-key` or bearer) |
 | `CORTANA_HOME` | `~/.cortana` | profile and session |
 | `CORTANA_CHANNEL` | `msedge` | `msedge`, `chrome` or `chromium` |
@@ -77,7 +81,9 @@ ANTHROPIC_BASE_URL=http://127.0.0.1:4141 ANTHROPIC_AUTH_TOKEN=cortana ANTHROPIC_
 
 - One Copilot reply at a time; requests queue.
 - Every tool round trip is a full Copilot turn, typically 5–30 s.
-- Each request starts a fresh Copilot chat with the whole transcript; long histories are trimmed.
+- A fresh chat carries the whole transcript; long tool output and old file contents are shortened.
+- Interleaved conversations (e.g. a harness's title request) take over the tab, so the next turn
+  of the other conversation starts a fresh chat.
 - Images and documents in requests are replaced with a placeholder.
 - Token counts are estimates.
 - Copilot's safety filter can refuse a turn; the refusal is returned as plain assistant text.

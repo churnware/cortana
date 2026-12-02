@@ -1,7 +1,7 @@
-import { complete } from "../core/engine.ts";
+import type { Engine } from "../core/engine.ts";
 import { renderPrompt } from "../core/prompt.ts";
 import { newId } from "../core/toolparse.ts";
-import type { ChatBackend, ChatRequest, Message, ToolChoice } from "../core/types.ts";
+import type { ChatRequest, Message, ToolChoice } from "../core/types.ts";
 import { estimateTokens, json, sseStream } from "./sse.ts";
 
 type Part = { type: "text"; text: string } | { type: "image_url" | string; [k: string]: unknown };
@@ -87,7 +87,7 @@ function choice(tc: OpenAIRequest["tool_choice"]): ToolChoice {
   return { name: tc.function.name };
 }
 
-export async function handleChatCompletions(req: Request, backend: ChatBackend, log: (m: string) => void): Promise<Response> {
+export async function handleChatCompletions(req: Request, engine: Engine, log: (m: string) => void): Promise<Response> {
   const body = (await req.json()) as OpenAIRequest;
   const core = toCore(body);
   const id = newId("chatcmpl-");
@@ -98,7 +98,7 @@ export async function handleChatCompletions(req: Request, backend: ChatBackend, 
     calls.map((t, i) => ({ index: i, id: t.id, type: "function", function: { name: t.name, arguments: JSON.stringify(t.arguments) } }));
 
   if (!body.stream) {
-    const c = await complete(core, backend, { idPrefix: "call_", signal: req.signal, log });
+    const c = await engine.complete(core, { idPrefix: "call_", signal: req.signal });
     const completionTokens = estimateTokens(c.text + JSON.stringify(c.toolCalls));
     return json({
       id,
@@ -128,10 +128,9 @@ export async function handleChatCompletions(req: Request, backend: ChatBackend, 
     let outChars = 0;
     try {
       chunk({ role: "assistant", content: "" });
-      const c = await complete(core, backend, {
+      const c = await engine.complete(core, {
         idPrefix: "call_",
         signal: req.signal,
-        log,
         onText: (d) => {
           outChars += d.length;
           chunk({ content: d });

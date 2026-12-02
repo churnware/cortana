@@ -1,5 +1,5 @@
 import type { BrowserContext, Page } from "playwright";
-import type { ChatBackend, ChatHandle } from "../core/types.ts";
+import type { ChatBackend, ChatHandle, WithChatOptions } from "../core/types.ts";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { CHAT_URL, HOME, LoginRequiredError, firstPage, isLoginUrl, launch, saveCookies } from "./context.ts";
@@ -46,6 +46,9 @@ export class CopilotDriver implements ChatBackend {
   private page?: Page;
   private queue: Promise<unknown> = Promise.resolve();
   private log: (m: string) => void;
+  /** The chat currently open in the tab; id 0 means none that can be resumed. */
+  private chat = { id: 0, url: "" };
+  private chatSeq = 0;
 
   constructor(private opts: DriverOptions) {
     this.log = opts.log ?? (() => {});
@@ -66,21 +69,42 @@ export class CopilotDriver implements ChatBackend {
     this.ctx = undefined;
   }
 
-  /** Serialize chats: one Copilot tab generates one reply at a time. */
-  withChat<T>(fn: (chat: ChatHandle) => Promise<T>, signal?: AbortSignal): Promise<T> {
+  /**
+   * Run `fn` against a chat, one at a time (a Copilot tab generates one reply at a time).
+   * Continues the current chat when `resume` names it and it is still usable; otherwise opens a new one.
+   */
+  withChat<T>(fn: (chat: ChatHandle) => Promise<T>, opts: WithChatOptions = {}): Promise<T> {
     const run = async () => {
-      signal?.throwIfAborted();
-      await this.openChat();
-      return fn({ send: (prompt, o) => this.send(prompt, { ...o, signal: o?.signal ?? signal }) });
+      opts.signal?.throwIfAborted();
+      const fresh = !(opts.resume && opts.resume === this.chat.id && (await this.chatUsable()));
+      if (fresh) {
+        await this.openChat();
+        this.chat = { id: ++this.chatSeq, url: "" };
+      }
+      const id = this.chat.id;
+      try {
+        return await fn({ id, fresh, send: (prompt, o) => this.send(prompt, o?.signal ?? opts.signal) });
+      } catch (e) {
+        this.chat = { id: 0, url: "" }; // unknown state: never resume it
+        throw e;
+      }
     };
     const p = this.queue.then(run, run);
     this.queue = p.catch(() => {});
     return p;
   }
 
+  /** The tab still shows the chat we left (not navigated, signed in, composer ready). */
+  private async chatUsable(): Promise<boolean> {
+    const page = this.page!;
+    if (isLoginUrl(page.url()) || (this.chat.url && page.url() !== this.chat.url)) return false;
+    return page.locator(SEL.composer).isVisible().catch(() => false);
+  }
+
   /** Navigate to a fresh conversation and wait until the composer is usable. */
   private async openChat(): Promise<void> {
     const page = this.page!;
+    this.chat = { id: 0, url: "" };
     await page.goto(CHAT_URL, { waitUntil: "domcontentloaded" });
     const composer = page.locator(SEL.composer);
     const deadline = Date.now() + 60_000;
@@ -92,9 +116,11 @@ export class CopilotDriver implements ChatBackend {
     throw new Error("Copilot composer did not appear (UI changed? run `cortana doctor`)");
   }
 
-  private async send(prompt: string, o: { onText?: (t: string) => void; signal?: AbortSignal }): Promise<string> {
+  private async send(prompt: string, signal?: AbortSignal): Promise<string> {
     const page = this.page!;
     const before = await page.locator(SEL.copyResponse).count();
+    // In a continued chat the previous reply is still on screen; it must not count as the new one.
+    const prevText = before ? await page.locator(SEL.lastReply).last().innerText({ timeout: 1_000 }).catch(() => "") : "";
     const t0 = Date.now();
 
     if (prompt.length > (this.opts.inlineLimit ?? Infinity)) await this.attach(prompt);
@@ -108,9 +134,9 @@ export class CopilotDriver implements ChatBackend {
     let stableSince = 0;
     let lastText = "";
     while (true) {
-      if (o.signal?.aborted) {
+      if (signal?.aborted) {
         await page.locator(SEL.stopButton).first().click({ timeout: 2_000 }).catch(() => {});
-        throw o.signal.reason ?? new DOMException("aborted", "AbortError");
+        throw signal.reason ?? new DOMException("aborted", "AbortError");
       }
       if (Date.now() - t0 > timeout) {
         const shot = join(HOME, "timeout.png");
@@ -139,13 +165,18 @@ export class CopilotDriver implements ChatBackend {
       // Normal replies get a Copy button; refusals and errors don't, so also accept
       // "generation stopped and the text has settled".
       if (copied && !stopping && stable > 600) break;
-      if (!stopping && sawStop && text && stable > 4_000) break;
+      if (!stopping && sawStop && text && text !== prevText && stable > 4_000) break;
       await page.waitForTimeout(300);
     }
 
     const hasCopy = (await page.locator(SEL.copyResponse).count()) > before;
     const markdown = (hasCopy ? await this.copyLastReply() : null) ?? lastText;
-    if (!hasCopy) this.log(`no copy button; using page text (refusal?): ${lastText.slice(0, 80)}`);
+    if (!hasCopy) {
+      this.log(`no copy button; using page text (refusal?): ${lastText.slice(0, 80)}`);
+      this.chat = { id: 0, url: "" }; // a refused chat may not accept further messages
+    } else {
+      this.chat.url = page.url();
+    }
     if (DEBUG) {
       const dir = join(HOME, "debug");
       mkdirSync(dir, { recursive: true });
@@ -154,7 +185,6 @@ export class CopilotDriver implements ChatBackend {
       writeFileSync(join(dir, `${stamp}-reply.md`), markdown);
     }
     this.log(`reply ${markdown.length.toLocaleString()} chars in ${((Date.now() - t0) / 1000).toFixed(1)}s`);
-    o.onText?.(markdown);
     if (this.ctx) await saveCookies(this.ctx).catch(() => {});
     return markdown;
   }
@@ -190,15 +220,12 @@ export class CopilotDriver implements ChatBackend {
   private async attach(prompt: string): Promise<void> {
     const page = this.page!;
     await page.locator(SEL.fileInput).setInputFiles({
-      name: "conversation.md",
+      name: "message.md",
       mimeType: "text/markdown",
       buffer: Buffer.from(prompt, "utf8"),
     });
     await page.waitForTimeout(3_000);
-    await this.type(
-      "The attached file conversation.md contains your full instructions, the tool protocol and the conversation. " +
-        "Read all of it and respond exactly as it specifies.",
-    );
+    await this.type("My message was too long to paste, so it's in the attached message.md. Please read all of it and reply to it.");
   }
 
   private async copyLastReply(): Promise<string | null> {

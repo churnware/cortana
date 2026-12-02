@@ -1,6 +1,14 @@
-import { renderPrompt, renderRepair, type PromptOptions } from "./prompt.ts";
+import { ChatMemory } from "./memory.ts";
+import { renderDelta, renderPrompt, renderRepair, type PromptOptions } from "./prompt.ts";
 import { parseReply } from "./toolparse.ts";
 import type { ChatBackend, ChatRequest, Completion } from "./types.ts";
+
+export interface EngineOptions {
+  prompt?: PromptOptions;
+  /** Chars one Copilot chat may accumulate before a fresh chat is started; 0 = never reuse. */
+  chatBudget?: number;
+  log?: (msg: string) => void;
+}
 
 export interface CompleteOptions {
   /** Receives the assistant prose (never tool-call JSON) once the reply is parsed. */
@@ -8,30 +16,60 @@ export interface CompleteOptions {
   signal?: AbortSignal;
   /** Prefix for generated tool-call ids ("call_" for OpenAI, "toolu_" for Anthropic). */
   idPrefix?: string;
-  prompt?: PromptOptions;
-  log?: (msg: string) => void;
 }
 
-/** Run one assistant turn through Copilot and turn its reply into text + tool calls. */
-export async function complete(req: ChatRequest, backend: ChatBackend, opts: CompleteOptions = {}): Promise<Completion> {
-  const prompt = renderPrompt(req, opts.prompt);
-  const idPrefix = opts.idPrefix ?? "call_";
-  const tools = req.toolChoice === "none" ? [] : req.tools;
+export interface Engine {
+  complete(req: ChatRequest, opts?: CompleteOptions): Promise<Completion>;
+}
 
-  return backend.withChat(async (chat) => {
-    let result = parseReply(await chat.send(prompt, { signal: opts.signal }), tools, idPrefix);
+export const DEFAULT_CHAT_BUDGET = 150_000;
 
-    if (result.errors.length && result.calls.length === 0 && !opts.signal?.aborted) {
-      opts.log?.(`repairing tool call: ${result.errors.join("; ")}`);
-      const fixed = parseReply(await chat.send(renderRepair(result.errors), { signal: opts.signal }), tools, idPrefix);
-      if (fixed.calls.length) result = { text: result.text, calls: fixed.calls, errors: [] };
+/** Runs assistant turns through Copilot, continuing the current chat when the history allows. */
+export function createEngine(backend: ChatBackend, cfg: EngineOptions = {}): Engine {
+  const memory = new ChatMemory(cfg.chatBudget ?? DEFAULT_CHAT_BUDGET);
+  const log = cfg.log ?? (() => {});
+
+  async function complete(req: ChatRequest, opts: CompleteOptions = {}): Promise<Completion> {
+    const idPrefix = opts.idPrefix ?? "call_";
+    const tools = req.toolChoice === "none" ? [] : req.tools;
+    const reuse = memory.match(req);
+
+    try {
+      return await backend.withChat(
+        async (chat) => {
+          // The backend decides whether the resume worked (another request may have taken the tab).
+          const resumed = reuse !== null && !chat.fresh;
+          const prompt = resumed ? renderDelta(reuse.delta, req, cfg.prompt) : renderPrompt(req, cfg.prompt);
+          log(resumed ? `continuing chat #${chat.id} (+${reuse.delta.length} message(s))` : `new chat #${chat.id}`);
+
+          let sent = prompt.length;
+          let result = parseReply(await chat.send(prompt, { signal: opts.signal }), tools, idPrefix);
+
+          if (result.errors.length && result.calls.length === 0 && !opts.signal?.aborted) {
+            log(`repairing tool call: ${result.errors.join("; ")}`);
+            const repair = renderRepair(result.errors);
+            sent += repair.length;
+            const fixed = parseReply(await chat.send(repair, { signal: opts.signal }), tools, idPrefix);
+            if (fixed.calls.length) result = { text: result.text, calls: fixed.calls, errors: [] };
+          }
+
+          const completion: Completion = {
+            text: result.text,
+            toolCalls: result.calls,
+            stopReason: result.calls.length ? "tool_use" : "end_turn",
+          };
+          memory.record(req, chat.id, resumed, sent, completion);
+          if (completion.text) opts.onText?.(completion.text);
+          return completion;
+        },
+        { resume: reuse?.chatId, signal: opts.signal },
+      );
+    } catch (e) {
+      // A failed or aborted turn leaves the chat in an unknown state.
+      memory.forget();
+      throw e;
     }
+  }
 
-    if (result.text) opts.onText?.(result.text);
-    return {
-      text: result.text,
-      toolCalls: result.calls,
-      stopReason: result.calls.length ? "tool_use" : "end_turn",
-    };
-  }, opts.signal);
+  return { complete };
 }

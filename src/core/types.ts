@@ -48,16 +48,23 @@ export interface Completion {
   stopReason: StopReason;
 }
 
-/** A single Copilot conversation; may receive several messages (e.g. a repair turn). */
+/** A single Copilot conversation; may receive several messages. */
 export interface ChatHandle {
-  /**
-   * Send a message and resolve with the full reply text (markdown).
-   * `onText` receives the cumulative reply text as it streams.
-   */
-  send(prompt: string, opts?: { onText?: (fullText: string) => void; signal?: AbortSignal }): Promise<string>;
+  /** Identifies this chat so a later request can ask to resume it. */
+  readonly id: number;
+  /** True if this is a brand-new, empty chat (the requested resume was not possible or not asked for). */
+  readonly fresh: boolean;
+  /** Send a message and resolve with the full reply text (markdown). */
+  send(prompt: string, opts?: { signal?: AbortSignal }): Promise<string>;
 }
 
-/** Something that can open a fresh chat: the browser driver, or a mock in tests. */
+export interface WithChatOptions {
+  /** Continue this chat if it is still current and usable; otherwise a fresh chat is opened. */
+  resume?: number;
+  signal?: AbortSignal;
+}
+
+/** Something that hosts Copilot chats: the browser driver, or a mock in tests. */
 export interface ChatBackend {
-  withChat<T>(fn: (chat: ChatHandle) => Promise<T>, signal?: AbortSignal): Promise<T>;
+  withChat<T>(fn: (chat: ChatHandle) => Promise<T>, opts?: WithChatOptions): Promise<T>;
 }

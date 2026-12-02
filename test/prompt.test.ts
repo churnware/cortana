@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { clipMiddle, renderPrompt, renderTool, shortenArgs } from "../src/core/prompt.ts";
+import { clipMiddle, latestRequest, renderDelta, renderPrompt, renderTool, shortenArgs } from "../src/core/prompt.ts";
 import type { ChatRequest } from "../src/core/types.ts";
 
 const base: ChatRequest = {
@@ -128,5 +128,34 @@ describe("past tool-call arguments", () => {
     const messages = [{ role: "user" as const, content: "go" }, ...write(1)];
     renderPrompt({ ...base, messages }, { recentTurns: 0 });
     expect((messages[1] as any).toolCalls[0].arguments.content).toBe(file);
+  });
+});
+
+describe("request quoted in the closing section", () => {
+  test("skips reminders and trailing context notices", () => {
+    const messages = [
+      { role: "user" as const, content: "<system-reminder>\nemail: x\n</system-reminder>\n\nMake a snake game" },
+      { role: "user" as const, content: "# Environment\ncwd: /x\n## Skills\n- lots" },
+    ];
+    expect(latestRequest(messages)).toBe("Make a snake game");
+    const p = renderPrompt({ ...base, messages });
+    expect(p.slice(p.indexOf("## Your turn"))).toContain("> Make a snake game");
+  });
+
+  test("during a tool loop, the request is found behind tool results", () => {
+    const messages = [
+      { role: "user" as const, content: "Old task" },
+      { role: "assistant" as const, content: "done" },
+      { role: "user" as const, content: "Build the renderer\nwith WebGPU" },
+      { role: "assistant" as const, content: "", toolCalls: [{ id: "c1", name: "Read", arguments: {} }] },
+      { role: "tool" as const, toolCallId: "c1", content: "x" },
+    ];
+    expect(latestRequest(messages)).toBe("Build the renderer\nwith WebGPU");
+    const d = renderDelta(messages.slice(4), { ...base, messages });
+    expect(d).toContain("> Build the renderer\n> with WebGPU");
+  });
+
+  test("no user text means no quote", () => {
+    expect(latestRequest([{ role: "user", content: "<system-reminder>x</system-reminder>" }])).toBeNull();
   });
 });
