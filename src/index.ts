@@ -11,6 +11,8 @@ import { DEFAULT_CHAT_BUDGET, createEngine } from "./core/engine.ts";
 import { CLIENTS, launchClient, stopGateway } from "./launch.ts";
 import { createServer } from "./server.ts";
 import { banner, paint, say, vlen } from "./ui.ts";
+import { update } from "./update.ts";
+import { VERSION, refreshUpdate } from "./version.ts";
 
 /**
  * `cortana [options] launch [options] <client> [client args…]`: everything after the client name
@@ -41,6 +43,8 @@ const { values: flags, positionals } = parseArgs({
     "chat-budget": { type: "string", default: process.env.CORTANA_CHAT_BUDGET ?? String(DEFAULT_CHAT_BUDGET) },
     model: { type: "string", short: "m", default: process.env.CORTANA_MODEL },
     help: { type: "boolean", short: "h" },
+    version: { type: "boolean", short: "v" },
+    force: { type: "boolean" },
   },
 });
 
@@ -60,6 +64,7 @@ const HELP = [
   row(paint.cyan("models"), "list the models Copilot offers you"),
   row(`${paint.cyan("model")} ${paint.slate("[id]")}`, "show or set the default model"),
   row(`${paint.cyan("ask")} ${paint.slate("<prompt>")}`, "send one prompt through the full pipeline"),
+  row(paint.cyan("update"), `install the latest release ${paint.dim("--force reinstalls it")}`),
   "",
   `  ${paint.bold(paint.blue("options"))}`,
   row(paint.slate("-p, --port"), `port ${paint.dim("4141")}`),
@@ -68,6 +73,7 @@ const HELP = [
   row(paint.slate("--headed"), "show the browser"),
   row(paint.slate("--inline-limit"), `upload prompts longer than this as a file ${paint.dim("100000")}`),
   row(paint.slate("--chat-budget"), `chars one Copilot chat may hold; 0 = always fresh ${paint.dim(String(DEFAULT_CHAT_BUDGET))}`),
+  row(paint.slate("-v, --version"), "print the version"),
   "",
 ].join("\n");
 
@@ -293,8 +299,12 @@ async function ask(prompt: string) {
   }
 }
 
+// Look for a newer release at most once a day; the banner shows it from the next run on.
+if (!flags.version && cmd !== "version" && cmd !== "update") refreshUpdate().catch(() => {});
+
 try {
-  if (flags.help || cmd === "help") {
+  if (flags.version || cmd === "version") console.log(VERSION);
+  else if (flags.help || cmd === "help") {
     banner();
     console.log(HELP);
   } else if (cmd === "login") await login();
@@ -304,7 +314,10 @@ try {
   else if (cmd === "doctor") await doctor();
   else if (cmd === "models") await models();
   else if (cmd === "model") await model(positionals[1]);
-  else if (cmd === "ask") await ask(positionals.slice(1).join(" ") || "Say hello.");
+  else if (cmd === "update") {
+    banner("update");
+    process.exit(await update({ force: flags.force }));
+  } else if (cmd === "ask") await ask(positionals.slice(1).join(" ") || "Say hello.");
   else {
     banner();
     say.error(`Unknown command: ${cmd}`);

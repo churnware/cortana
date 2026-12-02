@@ -48,9 +48,16 @@ irm https://raw.githubusercontent.com/churnware/cortana/main/install.ps1 | iex
 curl -fsSL https://raw.githubusercontent.com/churnware/cortana/main/install.sh | bash
 ```
 
-Run it again to update. It installs to `%LOCALAPPDATA%\cortana` or `~/.local/share/cortana`;
-override with `CORTANA_INSTALL_DIR`, pick a branch or tag with `CORTANA_REF`, and skip the PATH
-prompt with `CORTANA_ADD_TO_PATH=1` or `0`.
+It installs the latest [release](https://github.com/churnware/cortana/releases) to
+`%LOCALAPPDATA%\cortana` or `~/.local/share/cortana`; override with `CORTANA_INSTALL_DIR`, pick a
+branch or tag with `CORTANA_REF` (e.g. `main` for the bleeding edge), and skip the PATH prompt with
+`CORTANA_ADD_TO_PATH=1` or `0`.
+
+**Updating.** cortana checks GitHub for a newer release once a day and says so under the banner.
+`cortana update` stops a background gateway and installs the latest release in place; your sign-in
+and settings in `~/.cortana` are kept. `cortana --version` prints the installed version. Set
+`CORTANA_NO_UPDATE_CHECK=1` to turn the check off; installs from a branch or a git checkout never
+check.
 
 <details>
 <summary>From source</summary>

@@ -1,4 +1,5 @@
 /** Terminal presentation: Cortana-themed banner and terse status lines. */
+import { VERSION, knownUpdate } from "./version.ts";
 
 const color = !process.env.NO_COLOR && (process.stdout.isTTY || !!process.env.FORCE_COLOR);
 
@@ -82,17 +83,12 @@ function wordmark(): string[] {
 
 export const WIDTH = wordmarkPixels()[0]!.length;
 
-let version = "";
-try {
-  version = (await Bun.file(new URL("../package.json", import.meta.url)).json()).version ?? "";
-} catch {}
-
 /** Visible length, ignoring ANSI escapes. */
 export const vlen = (s: string) => s.replace(/\x1b\[[0-9;]*m/g, "").length;
 
 export function banner(subtitle?: string): void {
   const left = `${paint.cyan("▌")} ${paint.slate("copilot chat")} ${paint.blue("→")} ${paint.slate("agent gateway")}`;
-  const right = [subtitle && paint.violet(subtitle), version && paint.dim(`v${version}`)].filter(Boolean).join(paint.dim("  ·  "));
+  const right = [subtitle && paint.violet(subtitle), paint.dim(`v${VERSION}`)].filter(Boolean).join(paint.dim("  ·  "));
   const pad = Math.max(2, WIDTH - vlen(left) - vlen(right));
   console.log();
   for (const l of wordmark()) console.log(l);
@@ -100,6 +96,11 @@ export function banner(subtitle?: string): void {
   console.log(MARGIN + left + " ".repeat(pad) + right);
   console.log(MARGIN + paint.dim("─".repeat(WIDTH)));
   console.log();
+  const update = subtitle !== "update" && knownUpdate();
+  if (update) {
+    say.info(`${paint.mint(update)} is available ${paint.dim(`(you have v${VERSION})`)}. Run ${paint.cyan("cortana update")}.`);
+    console.log();
+  }
 }
 
 const time = () => paint.dim(new Date().toTimeString().slice(0, 8));

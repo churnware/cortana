@@ -3,7 +3,7 @@
 #
 # Environment:
 #   CORTANA_INSTALL_DIR  where the app goes          (default %LOCALAPPDATA%\cortana)
-#   CORTANA_REF          branch or tag to install    (default main)
+#   CORTANA_REF          branch or tag to install    (default: the latest release)
 #   CORTANA_ADD_TO_PATH  1 / 0 to skip the PATH prompt
 
 & {
@@ -11,7 +11,7 @@
   $ProgressPreference = 'SilentlyContinue'
 
   $repo = 'churnware/cortana'
-  $ref = if ($env:CORTANA_REF) { $env:CORTANA_REF } else { 'main' }
+  $ref = $env:CORTANA_REF
   $dir = if ($env:CORTANA_INSTALL_DIR) { $env:CORTANA_INSTALL_DIR } else { Join-Path $env:LOCALAPPDATA 'cortana' }
   $bin = Join-Path $dir 'bin'
 
@@ -39,6 +39,11 @@
   }
   Ok "Bun $(& $bun.Source --version)"
 
+  if (-not $ref) {
+    try { $ref = (Invoke-RestMethod "https://api.github.com/repos/$repo/releases/latest" -UseBasicParsing).tag_name } catch {}
+    if (-not $ref) { $ref = 'main'; Warn 'No release found; installing main' }
+  }
+
   Step "Downloading $repo@$ref"
   $tmp = Join-Path ([IO.Path]::GetTempPath()) "cortana-$([guid]::NewGuid().ToString('N'))"
   New-Item -ItemType Directory -Force $tmp | Out-Null
@@ -56,6 +61,8 @@
     }
     New-Item -ItemType Directory -Force (Split-Path $dir) | Out-Null
     Move-Item $src.FullName $dir
+    # `cortana update` reads this to tell release installs from branch installs.
+    Set-Content (Join-Path $dir 'install.json') "{ `"ref`": `"$ref`" }" -Encoding ASCII
   } finally {
     Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue
   }

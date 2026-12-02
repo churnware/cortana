@@ -4,12 +4,12 @@
 #
 # Environment:
 #   CORTANA_INSTALL_DIR  where the app goes          (default ~/.local/share/cortana)
-#   CORTANA_REF          branch or tag to install    (default main)
+#   CORTANA_REF          branch or tag to install    (default: the latest release)
 #   CORTANA_ADD_TO_PATH  1 / 0 to skip the PATH prompt
 set -euo pipefail
 
 REPO="churnware/cortana"
-REF="${CORTANA_REF:-main}"
+REF="${CORTANA_REF:-}"
 DIR="${CORTANA_INSTALL_DIR:-$HOME/.local/share/cortana}"
 BIN="$DIR/bin"
 
@@ -50,6 +50,12 @@ if ! command -v bun >/dev/null; then
 fi
 ok "Bun $(bun --version)"
 
+if [ -z "$REF" ]; then
+  REF="$(curl -fsSL "https://api.github.com/repos/$REPO/releases/latest" 2>/dev/null \
+    | sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p' | head -n1)" || true
+  [ -n "$REF" ] || { REF=main; warn "No release found; installing ${C}main${N}"; }
+fi
+
 step "Downloading $REPO@$REF"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
@@ -61,6 +67,8 @@ fi
 mkdir -p "$(dirname "$DIR")"
 mv "$TMP" "$DIR"
 trap - EXIT
+# `cortana update` reads this to tell release installs from branch installs.
+printf '{ "ref": "%s" }\n' "$REF" >"$DIR/install.json"
 
 step "Installing dependencies"
 (cd "$DIR" && bun install --production --silent)
