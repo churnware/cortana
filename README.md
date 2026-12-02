@@ -33,13 +33,41 @@ error) starts a fresh chat with the full prompt.
 
 ## Install
 
-Requires [Bun](https://bun.sh) and Microsoft Edge.
+Needs Microsoft Edge (or see `CORTANA_CHANNEL` below). The installer fetches [Bun](https://bun.sh)
+if it's missing and asks before adding `cortana` to your PATH.
+
+**Windows** (PowerShell)
+
+```powershell
+irm https://raw.githubusercontent.com/churnware/cortana/main/install.ps1 | iex
+```
+
+**Linux / macOS**
 
 ```sh
+curl -fsSL https://raw.githubusercontent.com/churnware/cortana/main/install.sh | bash
+```
+
+Run it again to update. It installs to `%LOCALAPPDATA%\cortana` or `~/.local/share/cortana`;
+override with `CORTANA_INSTALL_DIR`, pick a branch or tag with `CORTANA_REF`, and skip the PATH
+prompt with `CORTANA_ADD_TO_PATH=1` or `0`.
+
+<details>
+<summary>From source</summary>
+
+```sh
+git clone https://github.com/churnware/cortana && cd cortana
 bun install
-bun run login     # sign in to your work account in Edge; the session lands in ~/.cortana
-bun run doctor    # check sign-in and the Copilot UI hooks
-bun run serve     # start the gateway on http://127.0.0.1:4141
+bun link          # puts `cortana` on PATH; or use `bun run src/index.ts <command>`
+```
+
+</details>
+
+Then sign in once:
+
+```sh
+cortana login     # sign in to your work account; the session lands in ~/.cortana
+cortana doctor    # check sign-in and the Copilot UI hooks
 ```
 
 <table>
@@ -49,7 +77,28 @@ bun run serve     # start the gateway on http://127.0.0.1:4141
   </tr>
 </table>
 
-## Connect
+## Launch
+
+`cortana launch <client>` starts the gateway in the background if it isn't already running, waits
+for Copilot to load, then runs the client wired to it. Anything after the client name is passed
+through.
+
+```sh
+cortana launch              # list clients
+cortana launch claude       # Claude Code
+cortana launch opencode     # OpenCode
+cortana launch claude -p "explain this repo"
+cortana stop                # stop the background gateway
+```
+
+The background gateway keeps running between launches, so later clients start instantly. Its
+output goes to `~/.cortana/serve.log`. Launch uses the same `--port`/`--host` options as
+`serve`; put them before the client name.
+
+<details>
+<summary>Connecting manually</summary>
+
+Start the gateway with `cortana serve`, then point your client at it.
 
 **Claude Code**
 
@@ -74,18 +123,27 @@ ANTHROPIC_BASE_URL=http://127.0.0.1:4141 ANTHROPIC_AUTH_TOKEN=cortana ANTHROPIC_
 }
 ```
 
+</details>
+
 ## Commands
 
 <p align="center">
   <img src="media/help.png" alt="cortana help" width="85%">
 </p>
 
+| Command | |
+| --- | --- |
+| `cortana login` | sign in; opens a browser window |
+| `cortana launch <client>` | start the gateway if needed, then run a client |
+| `cortana stop` | stop a gateway started by `launch` |
+| `cortana serve` | run the gateway in the foreground |
+| `cortana doctor` | check sign-in and Copilot UI hooks |
+| `cortana ask <prompt>` | send one prompt through the full pipeline |
+
+Development scripts, run from a checkout:
+
 | Script | Runs | |
 | --- | --- | --- |
-| `bun run login` | `cortana login` | sign in; opens a browser window |
-| `bun run serve` | `cortana serve` | start the gateway |
-| `bun run doctor` | `cortana doctor` | check sign-in and Copilot UI hooks |
-| | `cortana ask <prompt>` | send one prompt through the full pipeline |
 | `bun run probe` | `scripts/probe.ts` | record Copilot's DOM, a11y tree and traffic to `~/.cortana/probe` |
 | `bun run limit` | `scripts/limit.ts <sizes…>` | measure how much inline text Copilot actually sees |
 | `bun run screenshots` | `scripts/screenshots.ts` | regenerate the logo and screenshots in `media/` |

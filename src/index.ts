@@ -4,11 +4,30 @@ import { CopilotDriver } from "./browser/copilot.ts";
 import { CHAT_URL, HOME, LoginRequiredError, firstPage, isLoginUrl, launch, saveCookies } from "./browser/context.ts";
 import { SEL } from "./browser/selectors.ts";
 import { DEFAULT_CHAT_BUDGET, createEngine } from "./core/engine.ts";
+import { CLIENTS, launchClient, stopGateway } from "./launch.ts";
 import { createServer } from "./server.ts";
 import { banner, paint, say, vlen } from "./ui.ts";
 
+/**
+ * `cortana [options] launch [options] <client> [client args…]`: everything after the client name
+ * belongs to the client, so split it off before parsing our own flags.
+ */
+function splitLaunch(argv: string[]): [string[], string[]] {
+  const at = argv.indexOf("launch");
+  if (at < 0) return [argv, []];
+  const takesValue = /^(-p|--port|--host|--inline-limit|--chat-budget)$/;
+  for (let i = at + 1; i < argv.length; i++) {
+    const a = argv[i]!;
+    if (takesValue.test(a)) i++;
+    else if (!a.startsWith("-")) return [argv.slice(0, i + 1), argv.slice(i + 1)];
+  }
+  return [argv, []];
+}
+
+const [ownArgs, clientArgs] = splitLaunch(Bun.argv.slice(2));
+
 const { values: flags, positionals } = parseArgs({
-  args: Bun.argv.slice(2),
+  args: ownArgs,
   allowPositionals: true,
   options: {
     port: { type: "string", short: "p", default: process.env.CORTANA_PORT ?? "4141" },
@@ -22,7 +41,7 @@ const { values: flags, positionals } = parseArgs({
 
 const cmd = positionals[0] ?? "help";
 
-const row = (k: string, v: string, w = 16) => `    ${k}${" ".repeat(Math.max(1, w - vlen(k)))}${v}`;
+const row = (k: string, v: string, w = 18) => `    ${k}${" ".repeat(Math.max(1, w - vlen(k)))}${v}`;
 
 const HELP = [
   `  ${paint.bold(paint.blue("usage"))}  cortana ${paint.slate("<command> [options]")}`,
@@ -30,6 +49,8 @@ const HELP = [
   `  ${paint.bold(paint.blue("commands"))}`,
   row(paint.cyan("login"), "sign in to Copilot (opens a browser window)"),
   row(paint.cyan("serve"), "start the gateway"),
+  row(`${paint.cyan("launch")} ${paint.slate("<client>")}`, "start the gateway if needed, then run a client"),
+  row(paint.cyan("stop"), "stop a gateway started by launch"),
   row(paint.cyan("doctor"), "check sign-in and Copilot UI hooks"),
   row(`${paint.cyan("ask")} ${paint.slate("<prompt>")}`, "send one prompt through the full pipeline"),
   "",
@@ -41,6 +62,35 @@ const HELP = [
   row(paint.slate("--chat-budget"), `chars one Copilot chat may hold; 0 = always fresh ${paint.dim(String(DEFAULT_CHAT_BUDGET))}`),
   "",
 ].join("\n");
+
+function serveArgs(): string[] {
+  const a = ["--port", flags.port!, "--host", flags.host!, "--inline-limit", flags["inline-limit"]!, "--chat-budget", flags["chat-budget"]!];
+  return flags.headed ? [...a, "--headed"] : a;
+}
+
+async function launchCmd(name?: string) {
+  if (!name || !CLIENTS[name]) {
+    banner("launch");
+    if (name) say.error(`Unknown client: ${name}
+`);
+    console.log(`  ${paint.bold(paint.blue("usage"))}  cortana launch ${paint.slate("<client> [client args…]")}
+`);
+    console.log(`  ${paint.bold(paint.blue("clients"))}`);
+    for (const [k, c] of Object.entries(CLIENTS))
+      console.log(row(paint.cyan(k), `${c.about}${Bun.which(c.bin) ? "" : paint.dim("  (not installed)")}`));
+    console.log();
+    if (name) process.exit(2);
+    return;
+  }
+  banner("launch");
+  const code = await launchClient(name, clientArgs, {
+    host: flags.host!,
+    port: Number(flags.port),
+    apiKey: process.env.CORTANA_API_KEY,
+    serveArgs: serveArgs(),
+  });
+  process.exit(code);
+}
 
 const dim = (m: string) => say.log(paint.dim(m));
 
@@ -152,6 +202,8 @@ try {
     console.log(HELP);
   } else if (cmd === "login") await login();
   else if (cmd === "serve") await serve();
+  else if (cmd === "launch") await launchCmd(positionals[1]);
+  else if (cmd === "stop") await stopGateway();
   else if (cmd === "doctor") await doctor();
   else if (cmd === "ask") await ask(positionals.slice(1).join(" ") || "Say hello.");
   else {
