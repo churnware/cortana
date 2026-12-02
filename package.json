@@ -1,0 +1,25 @@
+{
+  "name": "cortana",
+  "version": "0.1.0",
+  "description": "Harness-independent inference gateway that turns Microsoft 365 Copilot Chat into a programming agent backend",
+  "type": "module",
+  "private": true,
+  "bin": { "cortana": "src/index.ts" },
+  "scripts": {
+    "serve": "bun run src/index.ts serve",
+    "login": "bun run src/index.ts login",
+    "doctor": "bun run src/index.ts doctor",
+    "probe": "bun run scripts/probe.ts",
+    "test": "bun test",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "playwright": "^1.65.2"
+  },
+  "devDependencies": {
+    "@types/bun": "latest"
+  },
+  "peerDependencies": {
+    "typescript": "^7"
+  }
+}
