@@ -95,7 +95,7 @@ function toCall(v: unknown): { name: string; arguments: Record<string, unknown> 
   const o = v as Record<string, unknown>;
   const name = o.name ?? o.tool ?? o.tool_name;
   if (typeof name !== "string" || !name) return null;
-  let args = o.arguments ?? o.args ?? o.input ?? o.parameters ?? {};
+  let args: unknown = o.arguments ?? o.args ?? o.input ?? o.parameters ?? {};
   if (typeof args === "string") {
     const p = parseLoose(args);
     args = p.ok ? p.value : { input: args };

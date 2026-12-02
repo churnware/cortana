@@ -1,0 +1,54 @@
+import { handleCountTokens, handleMessages } from "./api/anthropic.ts";
+import { handleChatCompletions } from "./api/openai.ts";
+import { json } from "./api/sse.ts";
+import type { ChatBackend } from "./core/types.ts";
+
+export interface ServerOptions {
+  port: number;
+  hostname?: string;
+  apiKey?: string;
+  log?: (msg: string) => void;
+}
+
+export const MODELS = ["cortana", "copilot"];
+
+export function createServer(backend: ChatBackend, opts: ServerOptions) {
+  const log = opts.log ?? (() => {});
+  return Bun.serve({
+    port: opts.port,
+    hostname: opts.hostname ?? "127.0.0.1",
+    idleTimeout: 0, // Copilot turns can take minutes
+    async fetch(req) {
+      const url = new URL(req.url);
+      const path = url.pathname.replace(/\/+$/, "");
+      if (path === "/health" || path === "") return json({ ok: true, name: "cortana" });
+
+      if (opts.apiKey) {
+        const got = req.headers.get("x-api-key") ?? req.headers.get("authorization")?.replace(/^Bearer\s+/i, "");
+        if (got !== opts.apiKey) return json({ error: { type: "authentication_error", message: "invalid api key" } }, 401);
+      }
+
+      try {
+        if (req.method === "GET" && path === "/v1/models") {
+          return json({
+            object: "list",
+            data: MODELS.map((id) => ({ id, object: "model", type: "model", display_name: id, owned_by: "cortana", created: 0 })),
+          });
+        }
+        if (req.method === "POST" && path === "/v1/messages/count_tokens") return await handleCountTokens(req);
+        if (req.method === "POST" && path === "/v1/messages") {
+          log(`→ anthropic ${url.search}`);
+          return await handleMessages(req, backend, log);
+        }
+        if (req.method === "POST" && path === "/v1/chat/completions") {
+          log("→ openai");
+          return await handleChatCompletions(req, backend, log);
+        }
+        return json({ error: { type: "not_found_error", message: `no route ${req.method} ${path}` } }, 404);
+      } catch (e) {
+        log(`error: ${(e as Error).message}`);
+        return json({ error: { type: "api_error", message: (e as Error).message } }, 500);
+      }
+    },
+  });
+}
