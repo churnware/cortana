@@ -10,6 +10,8 @@
     "login": "bun run src/index.ts login",
     "doctor": "bun run src/index.ts doctor",
     "probe": "bun run scripts/probe.ts",
+    "limit": "bun run scripts/limit.ts",
+    "screenshots": "bun run scripts/screenshots.ts",
     "test": "bun test",
     "typecheck": "tsc --noEmit"
   },

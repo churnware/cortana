@@ -5,7 +5,7 @@ import { CHAT_URL, HOME, LoginRequiredError, firstPage, isLoginUrl, launch, save
 import { SEL } from "./browser/selectors.ts";
 import { DEFAULT_CHAT_BUDGET, createEngine } from "./core/engine.ts";
 import { createServer } from "./server.ts";
-import { banner, paint, say } from "./ui.ts";
+import { banner, paint, say, vlen } from "./ui.ts";
 
 const { values: flags, positionals } = parseArgs({
   args: Bun.argv.slice(2),
@@ -22,19 +22,25 @@ const { values: flags, positionals } = parseArgs({
 
 const cmd = positionals[0] ?? "help";
 
-const HELP = `${paint.bold("usage")}  cortana <command> [options]
+const row = (k: string, v: string, w = 16) => `    ${k}${" ".repeat(Math.max(1, w - vlen(k)))}${v}`;
 
-  ${paint.cyan("login")}             sign in to Copilot (opens a browser window)
-  ${paint.cyan("serve")}             start the gateway
-  ${paint.cyan("doctor")}            check sign-in and Copilot UI hooks
-  ${paint.cyan("ask")} ${paint.dim("<prompt>")}      send one prompt through the full pipeline
-
-  ${paint.dim("-p, --port")}        port (4141)
-  ${paint.dim("--host")}            bind address (127.0.0.1)
-  ${paint.dim("--headed")}          show the browser
-  ${paint.dim("--inline-limit")}    upload prompts longer than this as a file (100000)
-  ${paint.dim("--chat-budget")}     chars one Copilot chat may hold before starting fresh; 0 = always fresh (${DEFAULT_CHAT_BUDGET})
-`;
+const HELP = [
+  `  ${paint.bold(paint.blue("usage"))}  cortana ${paint.slate("<command> [options]")}`,
+  "",
+  `  ${paint.bold(paint.blue("commands"))}`,
+  row(paint.cyan("login"), "sign in to Copilot (opens a browser window)"),
+  row(paint.cyan("serve"), "start the gateway"),
+  row(paint.cyan("doctor"), "check sign-in and Copilot UI hooks"),
+  row(`${paint.cyan("ask")} ${paint.slate("<prompt>")}`, "send one prompt through the full pipeline"),
+  "",
+  `  ${paint.bold(paint.blue("options"))}`,
+  row(paint.slate("-p, --port"), `port ${paint.dim("4141")}`),
+  row(paint.slate("--host"), `bind address ${paint.dim("127.0.0.1")}`),
+  row(paint.slate("--headed"), "show the browser"),
+  row(paint.slate("--inline-limit"), `upload prompts longer than this as a file ${paint.dim("100000")}`),
+  row(paint.slate("--chat-budget"), `chars one Copilot chat may hold; 0 = always fresh ${paint.dim(String(DEFAULT_CHAT_BUDGET))}`),
+  "",
+].join("\n");
 
 const dim = (m: string) => say.log(paint.dim(m));
 
@@ -51,7 +57,7 @@ function driver(headed = flags.headed!) {
 }
 
 async function login() {
-  banner("sign-in");
+  banner("login");
   say.info("Sign in in the browser window. It closes on its own once Copilot loads.");
   const ctx = await launch({ headless: false });
   const page = await firstPage(ctx);
@@ -72,7 +78,7 @@ async function login() {
 }
 
 async function serve() {
-  banner("gateway");
+  banner("serve");
   const d = driver();
   await d.start();
   const port = Number(flags.port);
@@ -83,6 +89,8 @@ async function serve() {
   say.kv("anthropic", `${base}/v1/messages`);
   say.kv("openai", `${base}/v1/chat/completions`);
   if (apiKey) say.kv("auth", "CORTANA_API_KEY required");
+  console.log();
+  say.info(paint.slate("Waiting for requests. Ctrl+C to stop."));
   console.log();
 
   const shutdown = async () => {
@@ -101,8 +109,11 @@ async function doctor() {
   try {
     await d.start();
     const res = await d.check();
-    for (const [k, v] of Object.entries(res)) (v ? say.ok : say.error)(k);
-    if (Object.values(res).every(Boolean)) say.ok("Ready");
+    const label: Record<string, string> = { signedIn: "signed in", composer: "chat composer", fileInput: "file upload" };
+    for (const [k, v] of Object.entries(res)) (v ? say.ok : say.error)(`${(label[k] ?? k).padEnd(14)} ${v ? paint.slate("ok") : paint.red("missing")}`);
+    console.log();
+    if (Object.values(res).every(Boolean)) say.ok(paint.bold("Ready"));
+    else say.warn(`Run ${paint.cyan("cortana login")}, or update ${paint.slate("src/browser/selectors.ts")} if the Copilot UI changed.`);
   } finally {
     await d.stop();
   }
@@ -126,7 +137,7 @@ async function ask(prompt: string) {
         },
       ],
     });
-    if (c.text) console.log("\n" + c.text + "\n");
+    if (c.text) console.log("\n" + c.text.replace(/^/gm, "  ") + "\n");
     for (const t of c.toolCalls) say.info(`${paint.violet(t.name)} ${JSON.stringify(t.arguments)}`);
     say.log(paint.dim(`${c.stopReason} · ${((Date.now() - t0) / 1000).toFixed(1)}s`));
   } finally {
@@ -143,8 +154,9 @@ try {
   else if (cmd === "doctor") await doctor();
   else if (cmd === "ask") await ask(positionals.slice(1).join(" ") || "Say hello.");
   else {
+    banner();
     say.error(`Unknown command: ${cmd}`);
-    console.log(HELP);
+    console.log("\n" + HELP);
     process.exit(2);
   }
 } catch (e) {

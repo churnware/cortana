@@ -1,52 +1,70 @@
-# cortana
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="media/logo.svg">
+    <img src="media/logo-light.svg" alt="cortana" width="560">
+  </picture>
+</p>
 
-A local inference gateway that turns **Microsoft 365 Copilot Chat** into a model backend for
-coding agents. It drives `copilot.cloud.microsoft/chat` with Playwright and serves:
+<p align="center"><em>Microsoft 365 Copilot Chat as a model backend for coding agents.</em></p>
+
+<p align="center">
+  <img src="https://img.shields.io/badge/runtime-Bun-408cff?style=flat-square&labelColor=1b2333" alt="Bun">
+  <img src="https://img.shields.io/badge/Anthropic-%2Fv1%2Fmessages-5e9fff?style=flat-square&labelColor=1b2333" alt="Anthropic API">
+  <img src="https://img.shields.io/badge/OpenAI-%2Fv1%2Fchat%2Fcompletions-7f86ff?style=flat-square&labelColor=1b2333" alt="OpenAI API">
+  <img src="https://img.shields.io/badge/tool%20calling-emulated-aa6eff?style=flat-square&labelColor=1b2333" alt="Tool calling">
+</p>
+
+<p align="center">
+  <img src="media/serve.png" alt="cortana serve: the gateway online, logging Anthropic and OpenAI requests" width="100%">
+</p>
+
+<p align="center"><img src="media/divider.svg" alt="" width="100%"></p>
+
+## How It Works
+
+cortana is a local inference gateway. It drives `copilot.cloud.microsoft/chat` with Playwright and
+serves it as two familiar APIs:
 
 | API | Endpoint | For |
 | --- | --- | --- |
 | Anthropic Messages | `POST /v1/messages` | Claude Code |
 | OpenAI Chat Completions | `POST /v1/chat/completions` | OpenCode, anything OpenAI-compatible |
 
-Copilot has no tool calling, so cortana emulates it. The first request of a task is rendered into
+Copilot has no tool calling, so cortana *emulates* it. The first request of a task is rendered into
 one prompt containing the tool catalog, a `tool_call` protocol and the transcript. Copilot's reply
 is parsed back into real `tool_use` / `tool_calls` blocks, and your harness runs the tools as usual.
-Follow-ups that just extend the conversation (tool results, a new message) continue the same
-Copilot chat and send only what's new. Anything else (edited history, another conversation, an
+
+Follow-ups that just extend the conversation (tool results, a new message) *continue the same
+Copilot chat* and send only what's new. Anything else (edited history, another conversation, an
 error) starts a fresh chat with the full prompt.
 
-## Setup
+## Install
 
 Requires [Bun](https://bun.sh) and Microsoft Edge.
 
-```bash
+```sh
 bun install
+bun run login     # sign in to your work account in Edge; the session lands in ~/.cortana
+bun run doctor    # check sign-in and the Copilot UI hooks
+bun run serve     # start the gateway on http://127.0.0.1:4141
 ```
 
-```bash
-bun run login
-```
+<table>
+  <tr>
+    <td width="50%"><img src="media/login.png" alt="cortana login"></td>
+    <td width="50%"><img src="media/doctor.png" alt="cortana doctor"></td>
+  </tr>
+</table>
 
-`login` opens Edge so you can sign in to your work account. The session is stored in
-`~/.cortana` and reused by headless runs.
+## Connect
 
-```bash
-bun run serve
-```
+**Claude Code**
 
-```bash
-bun run doctor
-```
-
-## Claude Code
-
-```bash
+```sh
 ANTHROPIC_BASE_URL=http://127.0.0.1:4141 ANTHROPIC_AUTH_TOKEN=cortana ANTHROPIC_MODEL=cortana ANTHROPIC_SMALL_FAST_MODEL=cortana claude
 ```
 
-## OpenCode
-
-`opencode.json`:
+**OpenCode** (`opencode.json`)
 
 ```json
 {
@@ -63,19 +81,38 @@ ANTHROPIC_BASE_URL=http://127.0.0.1:4141 ANTHROPIC_AUTH_TOKEN=cortana ANTHROPIC_
 }
 ```
 
-## Configuration
+## Commands
 
-| Env / flag | Default | |
+<p align="center">
+  <img src="media/help.png" alt="cortana help" width="85%">
+</p>
+
+| Script | Runs | |
 | --- | --- | --- |
-| `--port`, `CORTANA_PORT` | `4141` | |
-| `--host`, `CORTANA_HOST` | `127.0.0.1` | |
-| `--headed` | off | show the browser |
-| `--inline-limit`, `CORTANA_INLINE_LIMIT` | `100000` | longer prompts are uploaded as a file |
-| `--chat-budget`, `CORTANA_CHAT_BUDGET` | `150000` | chars one Copilot chat may hold before starting fresh; `0` = always fresh |
-| `CORTANA_API_KEY` | unset | require this key (`x-api-key` or bearer) |
-| `CORTANA_HOME` | `~/.cortana` | profile and session |
-| `CORTANA_CHANNEL` | `msedge` | `msedge`, `chrome` or `chromium` |
-| `CORTANA_DEBUG` | unset | dump prompts and replies to `~/.cortana/debug` |
+| `bun run login` | `cortana login` | sign in; opens a browser window |
+| `bun run serve` | `cortana serve` | start the gateway |
+| `bun run doctor` | `cortana doctor` | check sign-in and Copilot UI hooks |
+| | `cortana ask <prompt>` | send one prompt through the full pipeline |
+| `bun run probe` | `scripts/probe.ts` | record Copilot's DOM, a11y tree and traffic to `~/.cortana/probe` |
+| `bun run limit` | `scripts/limit.ts <sizes…>` | measure how much inline text Copilot actually sees |
+| `bun run screenshots` | `scripts/screenshots.ts` | regenerate the logo and screenshots in `media/` |
+| `bun test` | | unit tests |
+| `bun run typecheck` | `tsc --noEmit` | |
+
+## Configure
+
+| | Default | |
+|---|---|---|
+| **`--port`**, `CORTANA_PORT` | `4141` | |
+| **`--host`**, `CORTANA_HOST` | `127.0.0.1` | |
+| **`--headed`** | off | show the browser |
+| **`--inline-limit`**, `CORTANA_INLINE_LIMIT` | `100000` | longer prompts are uploaded as a file |
+| **`--chat-budget`**, `CORTANA_CHAT_BUDGET` | `150000` | chars one Copilot chat may hold before starting fresh; `0` = always fresh |
+| **`CORTANA_API_KEY`** | unset | require this key (`x-api-key` or bearer) |
+| **`CORTANA_HOME`** | `~/.cortana` | profile and session |
+| **`CORTANA_CHANNEL`** | `msedge` | `msedge`, `chrome` or `chromium` |
+| **`CORTANA_DEBUG`** | unset | dump prompts and replies to `~/.cortana/debug` |
+| **`NO_COLOR`** / **`FORCE_COLOR`** | unset | turn terminal colors off / on |
 
 ## Limits
 
@@ -90,9 +127,9 @@ ANTHROPIC_BASE_URL=http://127.0.0.1:4141 ANTHROPIC_AUTH_TOKEN=cortana ANTHROPIC_
 
 ## Development
 
-```bash
-bun test
-```
+UI hooks live in `src/browser/selectors.ts`. When the Copilot UI changes, run `bun run probe` to
+record the page again, update the selectors, and confirm with `bun run doctor`. Use
+`bun run limit` to re-check how much text Copilot accepts. Agent guidance is in
+[AGENTS.md](AGENTS.md).
 
-UI hooks live in `src/browser/selectors.ts`. When the Copilot UI changes, run `scripts/probe.ts`
-to record the page again, and use `scripts/limit.ts` to re-check how much text Copilot accepts.
+<p align="center"><img src="media/divider.svg" alt="" width="100%"></p>
