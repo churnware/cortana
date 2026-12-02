@@ -1,0 +1,48 @@
+name: release
+
+# Runs when a version tag is pushed (see scripts/release.ts). Tests the tagged commit, checks the
+# tag matches package.json, and publishes a GitHub Release. `cortana update` and the installers
+# install the latest non-prerelease Release.
+on:
+  push:
+    tags: ["v[0-9]+.[0-9]+.[0-9]+*"]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: oven-sh/setup-bun@v2
+
+      - name: Install
+        run: bun install --frozen-lockfile
+
+      - name: Check tag matches package.json
+        run: |
+          version="$(bun -e 'console.log((await Bun.file("package.json").json()).version)')"
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match package.json version $version"
+            exit 1
+          fi
+
+      - name: Test
+        run: bun test
+
+      - name: Typecheck
+        run: bunx tsc --noEmit
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          flags=(--verify-tag --generate-notes --title "$GITHUB_REF_NAME")
+          # v1.2.0-rc.1 and the like are prereleases; `releases/latest` skips them.
+          case "$GITHUB_REF_NAME" in *-*) flags+=(--prerelease) ;; *) flags+=(--latest) ;; esac
+          gh release create "$GITHUB_REF_NAME" "${flags[@]}"

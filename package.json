@@ -12,6 +12,7 @@
     "probe": "bun run scripts/probe.ts",
     "limit": "bun run scripts/limit.ts",
     "screenshots": "bun run scripts/screenshots.ts",
+    "release": "bun run scripts/release.ts",
     "test": "bun test",
     "typecheck": "tsc --noEmit"
   },
