@@ -167,8 +167,8 @@ cortana model ct-gpt-6.2-sol   # set the default (saved in ~/.cortana/config.jso
 cortana serve -m ct-gpt-6      # override for one run (or CORTANA_MODEL)
 ```
 
-Each model is an id at `/v1/models`, so clients can switch per request. Ids and names carry a
-`ct-` prefix (`ct-gpt-6.2-sol`, "ct-GPT-6.2 Sol"), so they stay distinct from the same model
+Each model is an id at `/v1/models`, so clients can switch per request. Ids carry a `ct-`
+prefix and names a "CT " one (`ct-gpt-6.2-sol`, "CT GPT-6.2 Sol"), so they stay distinct from the same model
 offered by another provider in the same picker; the bare id (`gpt-6.2-sol`) is accepted too. `cortana`, and any name
 Copilot doesn't offer (such as a client's built-in Haiku id), means the default: your saved choice,
 else the first model offered. `cortana launch` and `cortana install` put every id in OpenCode's and

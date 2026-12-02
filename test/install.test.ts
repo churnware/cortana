@@ -16,8 +16,8 @@ import {
 } from "../src/install.ts";
 
 const MODELS = [
-  { id: "cortana", name: "ct-Copilot (GPT-6.2 Sol)" },
-  { id: "ct-gpt-6.2-sol", name: "ct-GPT-6.2 Sol" },
+  { id: "cortana", name: "CT Copilot (GPT-6.2 Sol)" },
+  { id: "ct-gpt-6.2-sol", name: "CT GPT-6.2 Sol" },
 ];
 const BASE = "http://127.0.0.1:4141";
 const json = (t: string) => parse(t) as any;

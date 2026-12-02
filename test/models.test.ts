@@ -86,5 +86,5 @@ test("engine selects the model per chat; effort never changes it; a model change
     ["gpt-6", true],
   ]);
   expect(engine.models().map((m) => m.id)).toEqual(["cortana", "ct-gpt-6", "ct-gpt-6.2-sol"]);
-  expect(engine.models().map((m) => m.name)).toEqual(["ct-Copilot (GPT-6.2 Sol)", "ct-GPT-6", "ct-GPT-6.2 Sol"]);
+  expect(engine.models().map((m) => m.name)).toEqual(["CT Copilot (GPT-6.2 Sol)", "CT GPT-6", "CT GPT-6.2 Sol"]);
 });

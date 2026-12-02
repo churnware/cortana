@@ -32,11 +32,13 @@ export interface ListedModel {
 }
 
 /**
- * Prefix on every model id and name clients see. The same model (e.g. GPT-6.2 Sol) is often also
- * offered by another provider in the same picker; `ct-` keeps cortana's apart. Internally (config,
- * cache, driver) ids stay bare; requests may use either form.
+ * Prefixes on every model clients see. The same model (e.g. GPT-6.2 Sol) is often also offered by
+ * another provider in the same picker; these keep cortana's apart. Ids get `ct-` ("ct-gpt-6.2-sol"),
+ * display names "CT " ("CT GPT-6.2 Sol"), in the style of other providers' names. Internally
+ * (config, cache, driver) ids stay bare; requests may use either form.
  */
 export const MODEL_PREFIX = "ct-";
+export const NAME_PREFIX = "CT ";
 
 /** The id clients see for a catalog id. */
 export const publicId = (id: string) => (id.startsWith(MODEL_PREFIX) ? id : MODEL_PREFIX + id);
@@ -50,8 +52,8 @@ export const bareId = (id: string) => {
 export function modelList(catalog: ModelInfo[], defaultId?: string): ListedModel[] {
   const def = defaultId ? catalog.find((m) => m.id === bareId(defaultId)) : undefined;
   return [
-    { id: DEFAULT_MODEL_ID, name: `${MODEL_PREFIX}Copilot (${(def ?? catalog[0])?.label ?? "default"})` },
-    ...catalog.map((m) => ({ id: publicId(m.id), name: `${MODEL_PREFIX}${m.label}` })),
+    { id: DEFAULT_MODEL_ID, name: `${NAME_PREFIX}Copilot (${(def ?? catalog[0])?.label ?? "default"})` },
+    ...catalog.map((m) => ({ id: publicId(m.id), name: `${NAME_PREFIX}${m.label}` })),
   ];
 }
 
