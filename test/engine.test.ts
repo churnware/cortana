@@ -38,6 +38,15 @@ test("one repair turn in the same chat", async () => {
   expect(c.toolCalls[0]!.arguments).toEqual({ command: "pwd" });
 });
 
+test("an empty reply is asked again in the same chat", async () => {
+  const b = new MockBackend(["  ", "Listener is running; nothing else to do."]);
+  const c = await createEngine(b).complete(req);
+  expect(b.chats).toHaveLength(1);
+  expect(b.prompts[1]).toContain("came through empty");
+  expect(c.text).toBe("Listener is running; nothing else to do.");
+  expect(c.stopReason).toBe("end_turn");
+});
+
 describe("chat continuation", () => {
   /** What a harness sends next: history + our reply (as it echoes it back) + new messages. */
   const next = (prev: ChatRequest, reply: Completion, ...more: Message[]): ChatRequest => ({

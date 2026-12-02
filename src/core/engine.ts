@@ -1,7 +1,7 @@
 import { pickAttachments } from "./attachments.ts";
 import { ChatMemory } from "./memory.ts";
 import { modelList, resolveModel, type ModelPolicy } from "./models.ts";
-import { renderDelta, renderPrompt, renderRepair, type PromptOptions } from "./prompt.ts";
+import { renderDelta, renderEmptyNudge, renderPrompt, renderRepair, type PromptOptions } from "./prompt.ts";
 import { parseReply } from "./toolparse.ts";
 import type { ChatBackend, ChatRequest, Completion } from "./types.ts";
 
@@ -65,6 +65,14 @@ export function createEngine(backend: ChatBackend, cfg: EngineOptions = {}): Eng
             sent += repair.length;
             const fixed = parseReply(await chat.send(repair, { signal: opts.signal }), tools, idPrefix);
             if (fixed.calls.length) result = { text: result.text, calls: fixed.calls, errors: [] };
+          }
+
+          // An empty reply would end the harness's turn silently (agents treat it as "done").
+          if (!result.text && !result.calls.length && !result.errors.length && !opts.signal?.aborted) {
+            log("empty reply; asking again");
+            const nudge = renderEmptyNudge(tools.length > 0);
+            sent += nudge.length;
+            result = parseReply(await chat.send(nudge, { signal: opts.signal }), tools, idPrefix);
           }
 
           const completion: Completion = {

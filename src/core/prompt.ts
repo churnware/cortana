@@ -77,6 +77,16 @@ export function renderRepair(errors: string[]): string {
   ].join("\n");
 }
 
+/** Follow-up message used when the previous reply came through empty. */
+export function renderEmptyNudge(useTools: boolean): string {
+  return (
+    "Your last reply came through empty on my side. Please send it again: " +
+    (useTools
+      ? `${TOOL_TAG} block(s) if you need me to run something, otherwise a short message saying where things stand.`
+      : "a short answer is fine.")
+  );
+}
+
 function section(title: string, body: string): string {
   return `## ${title}\n\n${body}`;
 }
