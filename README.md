@@ -117,7 +117,9 @@ cortana uninstall vscode    # remove it again
 Only the cortana entry is touched; comments and the rest of each file are kept. `vscode` covers
 every VS Code flavour found (Stable, Insiders, VSCodium). VS Code's Copilot agent harness lists
 these models only with `chat.agentHost.byokModels.enabled` on, which `install vscode` offers to
-set. Installed entries follow Copilot's model list on their own: whenever cortana reads a changed
+set. On Windows, VS Code agents run commands in PowerShell by default; when Git for Windows is
+installed, `install vscode` offers to switch them to Git Bash
+(`terminal.integrated.agentHostProfile.windows`). Installed entries follow Copilot's model list on their own: whenever cortana reads a changed
 list, or you change the default, it rewrites them.
 
 An installed client doesn't start the gateway, so run `cortana serve` (or any `cortana launch`)

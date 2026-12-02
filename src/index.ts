@@ -7,13 +7,29 @@ import { CopilotDriver } from "./browser/copilot.ts";
 import { discoverModels } from "./browser/models.ts";
 import { cacheModels, cachedModels, loadConfig, saveConfig } from "./config.ts";
 import { bareId, modelList, publicId, type ModelInfo } from "./core/models.ts";
-import { BYOK_SETTING, TARGETS, byokEnabled, enableByok, install, isInstalled, refreshInstalls, uninstall, vscodeUserDirs } from "./install.ts";
+import {
+  AGENT_SHELL_SETTING,
+  BYOK_SETTING,
+  GIT_BASH_PROFILE,
+  TARGETS,
+  agentHostConfigFile,
+  agentShellIsPowerShell,
+  byokEnabled,
+  enableByok,
+  gitBashPath,
+  install,
+  isInstalled,
+  refreshInstalls,
+  setAgentShell,
+  uninstall,
+  vscodeUserDirs,
+} from "./install.ts";
 import { CHAT_URL, HOME, LoginRequiredError, firstPage, isLoginUrl, launch, saveCookies } from "./browser/context.ts";
 import { SEL } from "./browser/selectors.ts";
 import { DEFAULT_CHAT_BUDGET, createEngine } from "./core/engine.ts";
 import { CLIENTS, launchClient, stopGateway } from "./launch.ts";
 import { createServer } from "./server.ts";
-import { banner, paint, say, vlen } from "./ui.ts";
+import { banner, confirm, paint, say, vlen } from "./ui.ts";
 import { update } from "./update.ts";
 import { VERSION, refreshUpdate } from "./version.ts";
 
@@ -198,14 +214,6 @@ function syncInstalls() {
 
 const gatewayBase = () => `http://${flags.host === "0.0.0.0" ? "127.0.0.1" : flags.host}:${flags.port}`;
 
-async function confirm(question: string): Promise<boolean> {
-  if (!process.stdin.isTTY) return false;
-  const rl = createInterface({ input: process.stdin, output: process.stdout });
-  const answer = (await rl.question(`  ${question} ${paint.dim("[Y/n]")} `)).trim().toLowerCase();
-  rl.close();
-  return answer === "" || answer.startsWith("y");
-}
-
 /** VS Code's Copilot harness only lists BYOK models with this setting on. */
 async function checkByok() {
   for (const dir of vscodeUserDirs()) {
@@ -218,6 +226,29 @@ async function checkByok() {
         writeFileSync(file, enableByok(text));
         say.ok(`Turned on ${paint.cyan(BYOK_SETTING)}`);
       } else say.info(`Set ${paint.cyan(BYOK_SETTING)} to true in ${where} to use cortana with the Copilot agent harness.`);
+    } catch (e) {
+      say.warn(`Couldn't read ${file}: ${(e as Error).message}`);
+    }
+  }
+}
+
+/** On Windows VS Code agents get PowerShell unless told otherwise; offer Git Bash instead. */
+async function checkAgentShell() {
+  if (process.platform !== "win32") return;
+  const bash = gitBashPath();
+  for (const dir of vscodeUserDirs()) {
+    const file = join(dir, "settings.json");
+    const host = agentHostConfigFile(dir);
+    try {
+      const text = existsSync(file) ? readFileSync(file, "utf8") : "";
+      if (!agentShellIsPowerShell(text, existsSync(host) ? readFileSync(host, "utf8") : undefined)) continue;
+      const setting = `${paint.cyan(AGENT_SHELL_SETTING)} = "${GIT_BASH_PROFILE}"`;
+      say.info(`VS Code agents run commands in PowerShell here, so models get PowerShell tools instead of bash.`);
+      if (!bash) say.info(`Install Git for Windows, then set ${setting} in ${paint.dim(file)} to switch.`);
+      else if (await confirm(`Use Git Bash for VS Code agents? Sets ${setting} in ${paint.dim(file)}.`)) {
+        writeFileSync(file, setAgentShell(text));
+        say.ok(`VS Code agents will use Git Bash ${paint.dim("(new agent sessions)")}`);
+      } else say.info(`To switch later, set ${setting} in ${paint.dim(file)}.`);
     } catch (e) {
       say.warn(`Couldn't read ${file}: ${(e as Error).message}`);
     }
@@ -257,7 +288,10 @@ async function installCmd(name: string | undefined, remove: boolean) {
   if (failed) process.exit(1);
   if (remove) return;
 
-  if (name === "vscode") await checkByok();
+  if (name === "vscode") {
+    await checkByok();
+    await checkAgentShell();
+  }
   console.log();
   if (!known.length)
     say.warn(`Only the ${paint.cyan("cortana")} alias was added: run ${paint.cyan("cortana login")} to read Copilot's models.`);

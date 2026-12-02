@@ -48,11 +48,11 @@ match them against cortana's side.
 ## Known patterns
 
 - **Agent uses PowerShell, not bash**: on Windows Copilot CLI exposes `powershell` /
-  `read_powershell` tools, driven by `defaultShell` in `agent-host-config.json`. That is client
-  configuration, not cortana; the model never had a bash tool. `show` and `config` print a brief
-  notice when it is pwsh. When they do, mention it in one line and **offer** to switch it to Git Bash
-  (the path the notice suggests); change `defaultShell` only after the user says yes, editing just
-  that key, and tell them to restart the Agents window.
+  `read_powershell` tools. The shell comes from VS Code's
+  `terminal.integrated.agentHostProfile.windows` (falling back to `defaultProfile.windows`) and is
+  recorded as `defaultShell` in `agent-host-config.json`. That is client configuration, not
+  cortana; the model never had a bash tool. `cortana install vscode` detects this and offers to
+  switch agents to Git Bash, so point the user there.
 - **Background task never reacts / chat unanswered**: Copilot CLI wakes the agent only when a
   background shell *exits*, not on new output. A long-running listener needs a "wait for one event,
   print, exit" loop so each event triggers a turn. No new `ccreq` lines in the chat log means VS Code
@@ -66,7 +66,6 @@ match them against cortana's side.
 
 ## Rules
 
-- Read-only by default: never edit VS Code / Copilot state files or the agent-host DB. The one
-  exception is `defaultShell` in `agent-host-config.json`, and only with the user's explicit yes.
+- Read-only: never edit VS Code / Copilot state files or the agent-host DB.
 - Tool output in these logs can contain session tokens, invite codes or cookies; summarise, don't
   paste them into chat, commits or issues.

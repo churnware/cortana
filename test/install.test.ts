@@ -1,6 +1,9 @@
 import { expect, test } from "bun:test";
 import { parse } from "jsonc-parser";
 import {
+  AGENT_SHELL_SETTING,
+  agentShellIsPowerShell,
+  setAgentShell,
   byokEnabled,
   enableByok,
   opencodeInstalled,
@@ -91,4 +94,28 @@ test("vscode: BYOK setting", () => {
   expect(byokEnabled(on)).toBe(true);
   expect(on).toContain("// keep me");
   expect(byokEnabled(enableByok(""))).toBe(true);
+});
+
+test("vscode: agent shell detection", () => {
+  const pwsh = JSON.stringify({ defaultShell: String.raw`C:\Program Files\PowerShell\7\pwsh.exe` });
+  const bash = JSON.stringify({ defaultShell: String.raw`C:\Program Files\Git\bin\bash.exe` });
+  // The shell the agent host resolved wins.
+  expect(agentShellIsPowerShell("{}", pwsh)).toBe(true);
+  expect(agentShellIsPowerShell("{}", bash)).toBe(false);
+  // No agent has run yet: Windows falls back to defaultProfile, which defaults to PowerShell.
+  expect(agentShellIsPowerShell("")).toBe(true);
+  expect(agentShellIsPowerShell(`{ "terminal.integrated.defaultProfile.windows": "Git Bash" }`)).toBe(false);
+  // An explicit agent profile is respected, whatever it is.
+  expect(agentShellIsPowerShell(`{ "${AGENT_SHELL_SETTING}": "PowerShell" }`, pwsh)).toBe(false);
+});
+
+test("vscode: switching agents to Git Bash keeps the file", () => {
+  const out = setAgentShell(`{
+  // keep me
+  "editor.fontSize": 14,
+}`);
+  expect(out).toContain("// keep me");
+  expect((parse(out) as Record<string, unknown>)[AGENT_SHELL_SETTING]).toBe("Git Bash");
+  expect(agentShellIsPowerShell(out, JSON.stringify({ defaultShell: "pwsh.exe" }))).toBe(false);
+  expect(agentShellIsPowerShell(setAgentShell(""))).toBe(false);
 });

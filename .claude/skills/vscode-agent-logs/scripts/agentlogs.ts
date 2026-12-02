@@ -157,7 +157,6 @@ function show(idArg?: string) {
     );
   console.log(`\n── problems ──\n${problems.length ? problems.join("\n") : "none flagged"}`);
   if (lastUser) console.log(`last user message at ${lastUser}`);
-  shellNotice();
 }
 
 function latestCodeLogDir(): string | undefined {
@@ -197,32 +196,12 @@ function hostConfig(): Record<string, unknown> | undefined {
   }
 }
 
-/** Git Bash locations to suggest instead of PowerShell. */
-function gitBash(): string | undefined {
-  const roots = [process.env.ProgramFiles, process.env["ProgramFiles(x86)"], process.env.LOCALAPPDATA && join(process.env.LOCALAPPDATA, "Programs")];
-  return roots.filter(Boolean).map((r) => join(r!, "Git", "bin", "bash.exe")).find(existsSync);
-}
-
-/** Brief notice when the Agents window runs commands in PowerShell. */
-function shellNotice() {
-  const shell = String(hostConfig()?.defaultShell ?? "");
-  if (!/pwsh|powershell/i.test(shell)) return;
-  const bash = gitBash();
-  console.log(
-    `\nℹ notice: agent default shell is PowerShell (${shell}), so the agent gets powershell tools, not bash.` +
-      (bash
-        ? `\n  Offer the user to switch "defaultShell" in ${HOST_CONFIG} to ${bash} (then restart the Agents window).`
-        : `\n  Git Bash not found; offer the user to install Git for Windows or set "defaultShell" to another bash.`),
-  );
-}
-
 function config() {
   const cfg = hostConfig();
   if (!cfg) return console.error(`missing or unreadable ${HOST_CONFIG}`);
   const keep = /shell|byok|terminal|utility|globalAutoApprove/i;
   for (const [k, v] of Object.entries(cfg)) if (keep.test(k)) console.log(`${k}: ${JSON.stringify(v)}`);
   console.log(`\n(${HOST_CONFIG})`);
-  shellNotice();
 }
 
 switch (cmd) {

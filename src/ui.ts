@@ -116,3 +116,42 @@ export const say = {
   /** Timestamped activity line for the request log. */
   log: (msg: string) => console.log(`${MARGIN}${time()} ${paint.blue("│")} ${msg}`),
 };
+
+/** Map one keypress to a Y/n answer; undefined = ignore the key. Enter takes the default. */
+export function confirmKey(key: string, def: boolean): boolean | undefined {
+  if (key === "y" || key === "Y") return true;
+  if (key === "n" || key === "N" || key === "\x1b") return false;
+  if (key === "\r" || key === "\n") return def;
+  return undefined;
+}
+
+/** Ask a yes/no question answered with a single key (no Enter). Non-interactive terminals answer no. */
+export async function confirm(question: string, def = true): Promise<boolean> {
+  const stdin = process.stdin;
+  if (!stdin.isTTY) return false;
+  process.stdout.write(`${MARGIN}${question} ${paint.dim(def ? "[Y/n]" : "[y/N]")} `);
+  stdin.setRawMode(true);
+  stdin.resume();
+  const yes = await new Promise<boolean>((resolve) => {
+    const done = () => {
+      stdin.off("data", onKey);
+      stdin.setRawMode(false);
+      stdin.pause();
+    };
+    const onKey = (buf: Buffer) => {
+      const key = buf.toString();
+      if (key === "\x03") {
+        done();
+        process.stdout.write("\n");
+        process.exit(130);
+      }
+      const answer = confirmKey(key, def);
+      if (answer === undefined) return;
+      done();
+      resolve(answer);
+    };
+    stdin.on("data", onKey);
+  });
+  console.log(yes ? paint.mint("yes") : paint.dim("no"));
+  return yes;
+}

@@ -106,6 +106,39 @@ export const BYOK_SETTING = "chat.agentHost.byokModels.enabled";
 export const byokEnabled = (settings: string) => (parseJsonc(settings) as Record<string, unknown> | undefined)?.[BYOK_SETTING] === true;
 export const enableByok = (settings: string) => edit(settings.trim() ? settings : "{}", [BYOK_SETTING], true);
 
+/**
+ * The terminal profile VS Code's agents run commands in on Windows. Unset, VS Code falls back to
+ * terminal.integrated.defaultProfile.windows, which itself defaults to PowerShell.
+ */
+export const AGENT_SHELL_SETTING = "terminal.integrated.agentHostProfile.windows";
+export const GIT_BASH_PROFILE = "Git Bash";
+const POWERSHELL = /pwsh|powershell/i;
+
+/** Where the agent host records the shell it resolved (absent until an agent has run). */
+export const agentHostConfigFile = (userDir: string) => join(userDir, "globalStorage", "agent-host-config.json");
+
+/**
+ * Do VS Code agents run commands in PowerShell? Trusts the shell the agent host resolved, else
+ * infers it from settings. An agent profile the user set explicitly is left alone.
+ */
+export function agentShellIsPowerShell(settings: string, hostConfig?: string): boolean {
+  const s = (parseJsonc(settings) ?? {}) as Record<string, unknown>;
+  if (s[AGENT_SHELL_SETTING]) return false;
+  const resolved = hostConfig ? (parseJsonc(hostConfig) as { defaultShell?: unknown } | undefined)?.defaultShell : undefined;
+  if (typeof resolved === "string" && resolved) return POWERSHELL.test(resolved);
+  const fallback = s["terminal.integrated.defaultProfile.windows"];
+  return typeof fallback !== "string" || POWERSHELL.test(fallback);
+}
+
+export const setAgentShell = (settings: string, profile = GIT_BASH_PROFILE) =>
+  edit(settings.trim() ? settings : "{}", [AGENT_SHELL_SETTING], profile);
+
+/** Git for Windows' bash, which VS Code offers as the "Git Bash" profile. */
+export function gitBashPath(): string | undefined {
+  const roots = [process.env.ProgramFiles, process.env["ProgramFiles(x86)"], process.env.LOCALAPPDATA && join(process.env.LOCALAPPDATA, "Programs")];
+  return roots.filter((r): r is string => !!r).map((r) => join(r, "Git", "bin", "bash.exe")).find(existsSync);
+}
+
 // ---------------------------------------------------------------- targets
 
 export interface Target {
