@@ -1,6 +1,6 @@
 {
   "name": "cortana",
-  "version": "1.4.0",
+  "version": "2.0.0",
   "description": "Harness-independent inference gateway that turns Microsoft 365 Copilot Chat into a programming agent backend",
   "type": "module",
   "private": true,
