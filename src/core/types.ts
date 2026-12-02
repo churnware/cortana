@@ -53,6 +53,14 @@ export interface ChatRequest {
   effort?: Effort;
 }
 
+/** Copilot answered with a service error (e.g. "experiencing high traffic") instead of a reply. */
+export class CopilotBusyError extends Error {
+  constructor(message = "Copilot is busy (it reported high traffic); try again shortly") {
+    super(message);
+    this.name = "CopilotBusyError";
+  }
+}
+
 export type StopReason = "end_turn" | "tool_use";
 
 export interface Completion {

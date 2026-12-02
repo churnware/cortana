@@ -10,30 +10,45 @@ import type { ChatRequest, Completion, Message } from "./types.ts";
  * conversation, an error) falls back to a fresh chat with the full prompt.
  */
 export class ChatMemory {
-  private state?: { chatId: number; header: string; history: string[]; chars: number };
+  /** Most recently used last. Harnesses interleave side requests (titles, approvals), so keep a few. */
+  private states: { chatId: number; header: string; history: string[]; chars: number }[] = [];
 
-  /** @param budget chars a chat may accumulate before a fresh one is started (0 disables reuse). */
-  constructor(private budget: number) {}
+  /**
+   * @param budget chars a chat may accumulate before a fresh one is started (0 disables reuse).
+   * @param slots how many chats are remembered at once.
+   */
+  constructor(
+    private budget: number,
+    private slots = 4,
+  ) {}
 
+  /** The remembered chat whose history this request extends (the longest, if several do). */
   match(req: ChatRequest): { chatId: number; delta: Message[] } | null {
-    const s = this.state;
-    if (!s || s.chars >= this.budget) return null;
-    if (headerKey(req) !== s.header || req.messages.length <= s.history.length) return null;
-    for (let i = 0; i < s.history.length; i++) if (fingerprint(req.messages[i]!) !== s.history[i]) return null;
-    const delta = req.messages.slice(s.history.length);
-    // New assistant turns we did not produce mean the history was rewritten.
-    if (delta.some((m) => m.role === "assistant")) return null;
-    return { chatId: s.chatId, delta };
+    const header = headerKey(req);
+    let best: { chatId: number; delta: Message[]; len: number } | null = null;
+    for (const s of this.states) {
+      if (s.chars >= this.budget || s.header !== header || req.messages.length <= s.history.length) continue;
+      if (best && best.len >= s.history.length) continue;
+      if (!s.history.every((h, i) => fingerprint(req.messages[i]!) === h)) continue;
+      const delta = req.messages.slice(s.history.length);
+      // New assistant turns we did not produce mean the history was rewritten.
+      if (delta.some((m) => m.role === "assistant")) continue;
+      best = { chatId: s.chatId, delta, len: s.history.length };
+    }
+    return best && { chatId: best.chatId, delta: best.delta };
   }
 
   record(req: ChatRequest, chatId: number, resumed: boolean, sentChars: number, reply: Completion): void {
     const history = [...req.messages, { role: "assistant" as const, content: reply.text, toolCalls: reply.toolCalls }];
-    const prior = resumed && this.state?.chatId === chatId ? this.state.chars : 0;
-    this.state = { chatId, header: headerKey(req), history: history.map(fingerprint), chars: prior + sentChars };
+    const prior = resumed ? (this.states.find((s) => s.chatId === chatId)?.chars ?? 0) : 0;
+    this.states = this.states.filter((s) => s.chatId !== chatId);
+    this.states.push({ chatId, header: headerKey(req), history: history.map(fingerprint), chars: prior + sentChars });
+    if (this.states.length > this.slots) this.states.shift();
   }
 
-  forget(): void {
-    this.state = undefined;
+  /** Drop one chat (its state is unknown after a failed turn), or all of them. */
+  forget(chatId?: number): void {
+    this.states = chatId === undefined ? [] : this.states.filter((s) => s.chatId !== chatId);
   }
 }
 

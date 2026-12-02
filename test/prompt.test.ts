@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { clipMiddle, latestRequest, renderDelta, renderPrompt, renderTool, shortenArgs } from "../src/core/prompt.ts";
+import { clipMiddle, latestRequest, renderCatalog, renderDelta, renderPrompt, renderTool, shortenArgs } from "../src/core/prompt.ts";
 import type { ChatRequest } from "../src/core/types.ts";
 
 const base: ChatRequest = {
@@ -158,4 +158,27 @@ describe("request quoted in the closing section", () => {
   test("no user text means no quote", () => {
     expect(latestRequest([{ role: "user", content: "<system-reminder>x</system-reminder>" }])).toBeNull();
   });
+});
+
+test("a large tool set is compacted to fit the catalog budget", () => {
+  const tools = Array.from({ length: 80 }, (_, i) => ({
+    name: `tool_${i}`,
+    description: "Does a thing. ".repeat(60),
+    parameters: {
+      type: "object",
+      properties: Object.fromEntries(
+        Array.from({ length: 6 }, (_, j) => [`p${j}`, { type: "string", description: "A parameter. ".repeat(20) }]),
+      ),
+      required: ["p0"],
+    },
+  }));
+  const full = renderCatalog(tools, 600, Infinity);
+  const fitted = renderCatalog(tools, 600, 30_000);
+  expect(full.length).toBeGreaterThan(80_000);
+  expect(fitted.length).toBeLessThanOrEqual(30_000);
+  expect(fitted).toContain("### tool_79");
+  expect(fitted).toContain("- p0: string");
+  expect(fitted).toContain("- p5?: string");
+  // A small set keeps full detail.
+  expect(renderCatalog(tools.slice(0, 3), 600, 30_000)).toBe(renderCatalog(tools.slice(0, 3), 600, Infinity));
 });

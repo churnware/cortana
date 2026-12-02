@@ -5,7 +5,8 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { CHAT_URL, HOME, LoginRequiredError, firstPage, isLoginUrl, launch, saveCookies } from "./context.ts";
 import { currentModelLabel, discoverModels, selectModel } from "./models.ts";
-import { COPILOT_UPLOAD_PATH, SEL } from "./selectors.ts";
+import { COPILOT_UPLOAD_PATH, SEL, SERVICE_ERROR } from "./selectors.ts";
+import { CopilotBusyError } from "../core/types.ts";
 
 const DEBUG = !!process.env.CORTANA_DEBUG;
 
@@ -71,6 +72,8 @@ export class CopilotDriver implements ChatBackend {
   private chat = { id: 0, url: "", model: "" };
   private catalog: ModelInfo[] = [];
   private chatSeq = 0;
+  /** Earlier chats that can be reopened by URL, so a side request in between doesn't cost a resend. */
+  private saved = new Map<number, { url: string; model: string }>();
   /** Session subfolder for uploads; requests without a harness session share one per run. */
   private readonly runFolder = `cortana-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-")}`;
   private uploadFolder = this.runFolder;
@@ -122,13 +125,14 @@ export class CopilotDriver implements ChatBackend {
 
   /**
    * Run `fn` against a chat, one at a time (a Copilot tab generates one reply at a time).
-   * Continues the current chat when `resume` names it and it is still usable; otherwise opens a new one.
+   * Continues the chat `resume` names when it is still usable (reopening it by URL if another chat
+   * took the tab since); otherwise opens a new one.
    */
   withChat<T>(fn: (chat: ChatHandle) => Promise<T>, opts: WithChatOptions = {}): Promise<T> {
     const run = async () => {
       opts.signal?.throwIfAborted();
       const model = opts.model?.id ?? "";
-      const fresh = !(opts.resume && opts.resume === this.chat.id && this.chat.model === model && (await this.chatUsable()));
+      const fresh = !(opts.resume && (await this.resume(opts.resume, model)));
       if (fresh) {
         await this.openChat();
         await this.setWorkIq(0);
@@ -144,6 +148,7 @@ export class CopilotDriver implements ChatBackend {
           send: (prompt, o) => this.send(prompt, o?.signal ?? opts.signal, o?.attachments ?? []),
         });
       } catch (e) {
+        this.saved.delete(id);
         this.chat = { id: 0, url: "", model: "" }; // unknown state: never resume it
         throw e;
       }
@@ -151,6 +156,36 @@ export class CopilotDriver implements ChatBackend {
     const p = this.queue.then(run, run);
     this.queue = p.catch(() => {});
     return p;
+  }
+
+  /** Make chat `id` the open one: it already is, or it is reopened from its saved URL. */
+  private async resume(id: number, model: string): Promise<boolean> {
+    if (this.chat.id === id) return this.chat.model === model && this.chatUsable();
+    const saved = this.saved.get(id);
+    // Only a URL of its own can bring a conversation back; the bare chat page opens a new one.
+    if (!saved || saved.model !== model || !saved.url || saved.url.replace(/\/+$/, "") === CHAT_URL.replace(/\/+$/, "")) return false;
+    const page = this.page!;
+    try {
+      await page.goto(saved.url, { waitUntil: "domcontentloaded" });
+      const deadline = Date.now() + 20_000;
+      while (Date.now() < deadline) {
+        if (isLoginUrl(page.url())) throw new LoginRequiredError();
+        const ready =
+          (await page.locator(SEL.composer).isVisible().catch(() => false)) &&
+          (await page.locator(SEL.copyResponse).count()) > 0;
+        if (ready) {
+          this.chat = { id, ...saved, url: page.url() };
+          this.log(`reopened chat #${id}`);
+          return true;
+        }
+        await page.waitForTimeout(250);
+      }
+    } catch (e) {
+      if (e instanceof LoginRequiredError) throw e;
+    }
+    this.saved.delete(id);
+    this.log(`could not reopen chat #${id}; starting a new one`);
+    return false;
   }
 
   /** The tab still shows the chat we left (not navigated, signed in, composer ready). */
@@ -205,6 +240,7 @@ export class CopilotDriver implements ChatBackend {
     const before = await page.locator(SEL.copyResponse).count();
     // In a continued chat the previous reply is still on screen; it must not count as the new one.
     const prevText = before ? await page.locator(SEL.lastReply).last().innerText({ timeout: 1_000 }).catch(() => "") : "";
+    const errorsBefore = await this.serviceErrors();
     const t0 = Date.now();
 
     const files = attachments.map((a) => ({ name: a.name, mimeType: a.mimeType, buffer: Buffer.from(a.data) }));
@@ -251,6 +287,14 @@ export class CopilotDriver implements ChatBackend {
       }
       const stopping = (await page.locator(SEL.stopButton).count()) > 0;
       if (stopping) sawStop = true;
+      // "We're currently experiencing high traffic": no reply is coming, so don't wait out the timeout.
+      if (!stopping && (!text || text === prevText) && (await this.serviceErrors()) > errorsBefore) {
+        const shot = join(HOME, "busy.png");
+        await page.screenshot({ path: shot }).catch(() => {});
+        this.log(`Copilot reported high traffic (screenshot: ${shot})`);
+        this.chat = { id: 0, url: "", model: "" };
+        throw new CopilotBusyError();
+      }
       const copied = (await page.locator(SEL.copyResponse).count()) > before;
       const stable = Date.now() - stableSince;
       // Normal replies get a Copy button; refusals and errors don't, so also accept
@@ -264,9 +308,13 @@ export class CopilotDriver implements ChatBackend {
     const markdown = (hasCopy ? await this.copyLastReply() : null) ?? lastText;
     if (!hasCopy) {
       this.log(`no copy button; using page text (refusal?): ${lastText.slice(0, 80)}`);
+      this.saved.delete(this.chat.id);
       this.chat = { id: 0, url: "", model: "" }; // a refused chat may not accept further messages
     } else {
       this.chat.url = page.url();
+      this.saved.delete(this.chat.id);
+      this.saved.set(this.chat.id, { url: this.chat.url, model: this.chat.model });
+      if (this.saved.size > 8) this.saved.delete(this.saved.keys().next().value!);
     }
     if (DEBUG) {
       const dir = join(HOME, "debug");
@@ -279,6 +327,23 @@ export class CopilotDriver implements ChatBackend {
     this.log(`reply ${markdown.length.toLocaleString()} chars in ${((Date.now() - t0) / 1000).toFixed(1)}s`);
     if (this.ctx) await saveCookies(this.ctx).catch(() => {});
     return markdown;
+  }
+
+  /** How many of Copilot's "high traffic" bubbles the page shows (outside replies and the composer). */
+  private serviceErrors(): Promise<number> {
+    return this.page!.evaluate(
+      ({ source, flags, skip }) => {
+        const re = new RegExp(source, flags);
+        const walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+        let n = 0;
+        for (let t = walk.nextNode(); t; t = walk.nextNode()) {
+          const v = t.nodeValue?.trim();
+          if (v && v.length < 200 && re.test(v) && !t.parentElement?.closest(skip)) n++;
+        }
+        return n;
+      },
+      { source: SERVICE_ERROR.source, flags: SERVICE_ERROR.flags, skip: `${SEL.replyMarkdown}, ${SEL.composer}` },
+    ).catch(() => 0);
   }
 
   private async type(text: string): Promise<void> {

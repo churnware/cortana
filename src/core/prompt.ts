@@ -4,6 +4,11 @@ import type { ChatRequest, JSONSchema, Message, ToolCall, ToolChoice, ToolDef } 
 export interface PromptOptions {
   /** Max chars kept from a single tool description. */
   maxToolDescription?: number;
+  /**
+   * Budget for the whole action catalog. Harnesses with many tools (VS Code's agent sends 80+)
+   * get shorter descriptions, then bare signatures, until the catalog fits.
+   */
+  maxToolCatalog?: number;
   /** Max chars kept from the most recent tool results. */
   maxToolResult?: number;
   /** Max chars kept from older tool results (all but the last `recentTurns`). */
@@ -20,6 +25,7 @@ export interface PromptOptions {
 
 const DEFAULTS: Required<PromptOptions> = {
   maxToolDescription: 600,
+  maxToolCatalog: 30_000,
   maxToolResult: 12_000,
   maxOldToolResult: 1_500,
   maxCallArg: 2_000,
@@ -43,7 +49,7 @@ export function renderPrompt(req: ChatRequest, opts: PromptOptions = {}, attache
   ];
   const effort = effortLine(req.effort);
   if (effort) head.push(effort);
-  if (useTools) head.push(renderProtocol(req.tools, req.toolChoice, o.maxToolDescription));
+  if (useTools) head.push(renderProtocol(req.tools, req.toolChoice, o));
   else head.push("For this message, please just answer directly.");
   if (req.system.trim()) head.push(section("Guidelines from my coding tool", req.system.trim()));
 
@@ -91,8 +97,23 @@ function section(title: string, body: string): string {
   return `## ${title}\n\n${body}`;
 }
 
-function renderProtocol(tools: ToolDef[], choice: ToolChoice, maxDesc: number): string {
-  const catalog = tools.map((t) => renderTool(t, maxDesc)).join("\n\n");
+/** The action catalog at the most detailed level that fits the budget. */
+export function renderCatalog(tools: ToolDef[], maxDesc: number, budget: number): string {
+  const levels = [
+    { desc: maxDesc, param: 200 },
+    { desc: Math.min(maxDesc, 250), param: 80 },
+    { desc: Math.min(maxDesc, 120), param: 0 },
+  ];
+  let catalog = "";
+  for (const l of levels) {
+    catalog = tools.map((t) => renderTool(t, l.desc, l.param)).join("\n\n");
+    if (catalog.length <= budget) break;
+  }
+  return catalog;
+}
+
+function renderProtocol(tools: ToolDef[], choice: ToolChoice, o: Required<PromptOptions>): string {
+  const catalog = renderCatalog(tools, o.maxToolDescription, o.maxToolCatalog);
   const how = [
     `When you'd like me to run one of the actions listed below, include a code block labelled \`${TOOL_TAG}\` ` +
       "containing one JSON object, like this:",
@@ -125,7 +146,7 @@ function choiceLine(choice: ToolChoice): string {
 }
 
 /** Compact, signature-style rendering of a tool. */
-export function renderTool(t: ToolDef, maxDesc: number): string {
+export function renderTool(t: ToolDef, maxDesc: number, maxParamDesc = 200): string {
   const lines = [`### ${t.name}`];
   const desc = clip(firstParagraphs(t.description ?? "", maxDesc), maxDesc);
   if (desc) lines.push(desc);
@@ -137,8 +158,9 @@ export function renderTool(t: ToolDef, maxDesc: number): string {
     lines.push("Parameters:");
     for (const n of names) {
       const p = props[n]!;
-      const pd = p.description ? ` — ${clip(oneLine(p.description), 200)}` : "";
-      lines.push(`- ${n}${required.has(n) ? "" : "?"}: ${typeOf(p)}${pd}`);
+      const pd = p.description && maxParamDesc > 0 ? ` — ${clip(oneLine(p.description), maxParamDesc)}` : "";
+      const type = maxParamDesc > 0 ? typeOf(p) : clip(typeOf(p), 80);
+      lines.push(`- ${n}${required.has(n) ? "" : "?"}: ${type}${pd}`);
     }
   }
   return lines.join("\n");

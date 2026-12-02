@@ -3,7 +3,7 @@ import { ChatMemory } from "./memory.ts";
 import { modelList, resolveModel, type ModelPolicy } from "./models.ts";
 import { renderDelta, renderEmptyNudge, renderPrompt, renderRepair, type PromptOptions } from "./prompt.ts";
 import { parseReply } from "./toolparse.ts";
-import type { ChatBackend, ChatRequest, Completion } from "./types.ts";
+import { CopilotBusyError, type ChatBackend, type ChatRequest, type Completion } from "./types.ts";
 
 export interface EngineOptions {
   prompt?: PromptOptions;
@@ -12,6 +12,8 @@ export interface EngineOptions {
   /** Which Copilot model the "cortana" alias uses. */
   models?: ModelPolicy;
   log?: (msg: string) => void;
+  /** Waits before re-sending a turn Copilot rejected as busy; one retry per entry. */
+  busyRetryMs?: number[];
 }
 
 export interface CompleteOptions {
@@ -35,15 +37,34 @@ export function createEngine(backend: ChatBackend, cfg: EngineOptions = {}): Eng
   const memory = new ChatMemory(cfg.chatBudget ?? DEFAULT_CHAT_BUDGET);
   const log = cfg.log ?? (() => {});
 
+  const busyRetryMs = cfg.busyRetryMs ?? [5_000, 20_000];
+
+  /** Copilot's "high traffic" bubble usually clears within seconds: retry in a fresh chat, then give up. */
   async function complete(req: ChatRequest, opts: CompleteOptions = {}): Promise<Completion> {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await turn(req, opts);
+      } catch (e) {
+        const wait = busyRetryMs[attempt];
+        if (!(e instanceof CopilotBusyError) || wait === undefined || opts.signal?.aborted) throw e;
+        log(`Copilot is busy; retrying in ${wait / 1000}s`);
+        await Bun.sleep(wait);
+        opts.signal?.throwIfAborted();
+      }
+    }
+  }
+
+  async function turn(req: ChatRequest, opts: CompleteOptions): Promise<Completion> {
     const idPrefix = opts.idPrefix ?? "call_";
     const tools = req.toolChoice === "none" ? [] : req.tools;
     const reuse = memory.match(req);
     const { model, why } = resolveModel(req.model, backend.models?.() ?? [], cfg.models);
 
+    let used = reuse?.chatId;
     try {
       return await backend.withChat(
         async (chat) => {
+          used = chat.id;
           // The backend decides whether the resume worked (another request may have taken the tab).
           const resumed = reuse !== null && !chat.fresh;
           // A continued chat already holds earlier files; upload only the new ones.
@@ -87,8 +108,8 @@ export function createEngine(backend: ChatBackend, cfg: EngineOptions = {}): Eng
         { resume: reuse?.chatId, signal: opts.signal, session: req.session, model },
       );
     } catch (e) {
-      // A failed or aborted turn leaves the chat in an unknown state.
-      memory.forget();
+      // A failed or aborted turn leaves its chat in an unknown state; other remembered chats are fine.
+      memory.forget(used);
       throw e;
     }
   }

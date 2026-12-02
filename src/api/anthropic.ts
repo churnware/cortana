@@ -3,7 +3,7 @@ import { renderPrompt } from "../core/prompt.ts";
 import { newId } from "../core/toolparse.ts";
 import { fromBase64 } from "../core/attachments.ts";
 import { effortFromBudget, normalizeEffort, type Effort } from "../core/models.ts";
-import type { Attachment, ChatRequest, Message, ToolChoice } from "../core/types.ts";
+import { CopilotBusyError, type Attachment, type ChatRequest, type Message, type ToolChoice } from "../core/types.ts";
 import { estimateTokens, json, sseStream } from "./sse.ts";
 
 type Block =
@@ -219,7 +219,8 @@ export async function handleMessages(req: Request, engine: Engine, log: (m: stri
       ev("message_stop", {});
     } catch (e) {
       log(`error: ${(e as Error).message}`);
-      ev("error", { error: { type: "api_error", message: (e as Error).message } });
+      const type = e instanceof CopilotBusyError ? "overloaded_error" : "api_error";
+      ev("error", { error: { type, message: (e as Error).message } });
     } finally {
       sse.close();
     }

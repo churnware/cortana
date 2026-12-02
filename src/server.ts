@@ -2,6 +2,7 @@ import { handleCountTokens, handleMessages } from "./api/anthropic.ts";
 import { handleChatCompletions } from "./api/openai.ts";
 import { json } from "./api/sse.ts";
 import type { Engine } from "./core/engine.ts";
+import { CopilotBusyError } from "./core/types.ts";
 
 export interface ServerOptions {
   port: number;
@@ -47,6 +48,9 @@ export function createServer(engine: Engine, opts: ServerOptions) {
         return json({ error: { type: "not_found_error", message: `no route ${req.method} ${path}` } }, 404);
       } catch (e) {
         log(`error: ${(e as Error).message}`);
+        // 529 is Anthropic's "overloaded"; OpenAI clients retry 503. Either way the client backs off and retries.
+        if (e instanceof CopilotBusyError)
+          return json({ error: { type: "overloaded_error", message: e.message } }, path === "/v1/messages" ? 529 : 503);
         return json({ error: { type: "api_error", message: (e as Error).message } }, 500);
       }
     },

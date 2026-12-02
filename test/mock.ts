@@ -1,9 +1,13 @@
 import type { ModelInfo } from "../src/core/models.ts";
-import type { Attachment, ChatBackend, ChatHandle, WithChatOptions } from "../src/core/types.ts";
+import { CopilotBusyError, type Attachment, type ChatBackend, type ChatHandle, type WithChatOptions } from "../src/core/types.ts";
+
+/** Scripted reply that makes the mock fail the way an overloaded Copilot does. */
+export const BUSY = "<<copilot busy>>";
 
 /**
- * Scripted backend with the same chat semantics as the browser driver: resuming works only for
- * the current chat, and a failed turn makes the chat unresumable.
+ * Scripted backend with the same chat semantics as the browser driver: any earlier chat can be
+ * resumed (the driver reopens it by URL) until the tab is disturbed, and a failed turn makes the
+ * chat unresumable.
  */
 export class MockBackend implements ChatBackend {
   prompts: string[] = [];
@@ -14,8 +18,8 @@ export class MockBackend implements ChatBackend {
   chats: { id: number; fresh: boolean; model?: string }[] = [];
   /** What the model picker offers; empty = no picker. */
   catalog: ModelInfo[] = [];
-  private current = 0;
-  private currentModel = "";
+  /** Resumable chats and the model each was opened with. */
+  private open = new Map<number, string>();
   private seq = 0;
   constructor(public replies: string[] = []) {}
 
@@ -25,17 +29,14 @@ export class MockBackend implements ChatBackend {
 
   /** Simulate something else taking over the tab (another conversation, a reload). */
   disturb() {
-    this.current = 0;
+    this.open.clear();
   }
 
   async withChat<T>(fn: (chat: ChatHandle) => Promise<T>, opts: WithChatOptions = {}): Promise<T> {
     const model = opts.model?.id ?? "";
-    const fresh = !(opts.resume && opts.resume === this.current && model === this.currentModel);
-    if (fresh) {
-      this.current = ++this.seq;
-      this.currentModel = model;
-    }
-    const id = this.current;
+    const fresh = !(opts.resume && this.open.get(opts.resume) === model);
+    const id = fresh ? ++this.seq : opts.resume!;
+    this.open.set(id, model);
     this.chats.push({ id, fresh, model: opts.model?.id });
     this.sessions.push(opts.session);
     try {
@@ -47,11 +48,12 @@ export class MockBackend implements ChatBackend {
           this.files.push(o?.attachments ?? []);
           const reply = this.replies.shift();
           if (reply === undefined) throw new Error("MockBackend: no reply left");
+          if (reply === BUSY) throw new CopilotBusyError();
           return reply;
         },
       });
     } catch (e) {
-      this.current = 0;
+      this.open.delete(id);
       throw e;
     }
   }

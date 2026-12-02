@@ -1,7 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import { createEngine } from "../src/core/engine.ts";
 import type { ChatRequest, Completion, Message } from "../src/core/types.ts";
-import { MockBackend } from "./mock.ts";
+import { BUSY, MockBackend } from "./mock.ts";
+import { CopilotBusyError } from "../src/core/types.ts";
 
 const req: ChatRequest = {
   model: "m",
@@ -45,6 +46,19 @@ test("an empty reply is asked again in the same chat", async () => {
   expect(b.prompts[1]).toContain("came through empty");
   expect(c.text).toBe("Listener is running; nothing else to do.");
   expect(c.stopReason).toBe("end_turn");
+});
+
+test("a busy Copilot is retried in a fresh chat", async () => {
+  const b = new MockBackend([BUSY, "Done."]);
+  const c = await createEngine(b, { busyRetryMs: [0] }).complete(req);
+  expect(c.text).toBe("Done.");
+  expect(b.chats.map((x) => x.fresh)).toEqual([true, true]);
+  expect(b.prompts[1]).toBe(b.prompts[0]!);
+});
+
+test("a busy Copilot fails fast once retries run out", async () => {
+  const b = new MockBackend([BUSY, BUSY]);
+  await expect(createEngine(b, { busyRetryMs: [0] }).complete(req)).rejects.toBeInstanceOf(CopilotBusyError);
 });
 
 describe("chat continuation", () => {
@@ -114,6 +128,17 @@ describe("chat continuation", () => {
     };
     await e.complete(next(req, echoed, result(r1, "x")));
     expect(b.chats[1]!.fresh).toBe(false);
+  });
+
+  test("a side request in between (title, approval) doesn't end the continuation", async () => {
+    const b = new MockBackend([call("ls"), "Approve", "Done."]);
+    const e = createEngine(b);
+    const r1 = await e.complete(req);
+    await e.complete({ ...req, system: "Judge this tool call.", tools: [], messages: [{ role: "user", content: "ls?" }] });
+    await e.complete(next(req, r1, result(r1, "a.ts")));
+    expect(b.chats.map((c) => c.fresh)).toEqual([true, true, false]);
+    expect(b.chats[2]!.id).toBe(b.chats[0]!.id);
+    expect(b.prompts[2]).not.toContain("How to ask me to run something");
   });
 
   test("falls back to the full prompt when the tab moved on", async () => {
