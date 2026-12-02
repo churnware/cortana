@@ -9,6 +9,8 @@ export interface Config {
   model?: string;
   /** With the default model, medium/high reasoning effort selects Think deeper. Default true. */
   thinkDeeperOnEffort?: boolean;
+  /** Copilot's Work IQ (grounding in your mail, files and meetings). Default false: cortana turns it off. */
+  workIq?: boolean;
 }
 
 const CONFIG_FILE = join(HOME, "config.json");

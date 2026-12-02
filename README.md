@@ -151,6 +151,10 @@ picker under the cortana provider. For Claude Code it maps `/model opus` to Thin
   requested by id is always used as is. Turn the switch off with `"thinkDeeperOnEffort": false` in
   `~/.cortana/config.json`.
 
+**Work IQ** is switched off: coding turns don't need answers grounded in your mail, files and
+meetings, and the extra context only gets in the way. Copilot remembers the switch, so this also
+turns it off when you use Copilot in this browser profile.
+
 Copilot resets the picker to Auto in every new chat, so cortana selects the model each time it opens
 one. It never continues a chat that was started on a different model.
 
@@ -177,6 +181,7 @@ Development scripts, run from a checkout:
 | --- | --- | --- |
 | `bun run probe` | `scripts/probe.ts` | record Copilot's DOM, a11y tree and traffic to `~/.cortana/probe` |
 | | `scripts/probe-models.ts`, `scripts/probe-models2.ts` | record the model picker's menus, and how choices interact and persist |
+| | `scripts/probe-upload.ts`, `scripts/probe-workiq.ts` | record the upload input and "+" menu; check how the Work IQ switch persists |
 | `bun run limit` | `scripts/limit.ts <sizes…>` | measure how much inline text Copilot actually sees |
 | `bun run screenshots` | `scripts/screenshots.ts` | regenerate the logo and screenshots in `media/` |
 | `bun test` | | unit tests |
@@ -216,6 +221,7 @@ longer attached. A continued chat only uploads files that are new since the last
 | **`CORTANA_HOME`** | `~/.cortana` | profile, session, `config.json` |
 | **`CORTANA_CHANNEL`** | `msedge` | `msedge`, `chrome` or `chromium` |
 | **`CORTANA_UPLOAD_DIR`** | `cortana` | OneDrive folder for uploaded documents; empty = Copilot's own uploads folder |
+| **`CORTANA_WORK_IQ`** | `0` | `1` keeps Copilot's Work IQ (grounding in your mail, files, meetings) on; also `"workIq": true` in `config.json` |
 | **`CORTANA_DEBUG`** | unset | dump prompts, replies and attached files to `~/.cortana/debug` |
 | **`NO_COLOR`** / **`FORCE_COLOR`** | unset | turn terminal colors off / on |
 

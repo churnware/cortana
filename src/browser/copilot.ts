@@ -21,6 +21,11 @@ export interface DriverOptions {
    */
   uploadDir?: string;
   log?: (msg: string) => void;
+  /**
+   * Desired state of Copilot's Work IQ switch (grounding in mail, files, meetings); undefined leaves
+   * it alone. Copilot remembers it, so it is set at start-up and re-checked in each new chat.
+   */
+  workIq?: boolean;
   /** Called with the model picker's choices once they have been read at start-up. */
   onModels?: (models: ModelInfo[]) => void;
 }
@@ -93,6 +98,7 @@ export class CopilotDriver implements ChatBackend {
     }
     this.page = await firstPage(this.ctx);
     await this.openChat();
+    await this.setWorkIq(5_000);
     try {
       this.catalog = await discoverModels(this.page);
     } catch (e) {
@@ -125,6 +131,7 @@ export class CopilotDriver implements ChatBackend {
       const fresh = !(opts.resume && opts.resume === this.chat.id && this.chat.model === model && (await this.chatUsable()));
       if (fresh) {
         await this.openChat();
+        await this.setWorkIq(0);
         if (opts.model) await this.pickModel(opts.model);
         this.chat = { id: ++this.chatSeq, url: "", model };
       }
@@ -151,6 +158,20 @@ export class CopilotDriver implements ChatBackend {
     const page = this.page!;
     if (isLoginUrl(page.url()) || (this.chat.url && page.url() !== this.chat.url)) return false;
     return page.locator(SEL.composer).isVisible().catch(() => false);
+  }
+
+  /** Flip Work IQ to the wanted state, waiting up to `waitMs` for the switch to render. */
+  private async setWorkIq(waitMs: number): Promise<void> {
+    const want = this.opts.workIq;
+    if (want === undefined) return;
+    const sw = this.page!.locator(SEL.workIqSwitch).first();
+    if (waitMs) await sw.waitFor({ timeout: waitMs }).catch(() => {});
+    if (!(await sw.count())) return;
+    if ((await sw.getAttribute("aria-checked")) === String(want)) return;
+    await sw.click({ timeout: 3_000 }).catch(() => {});
+    await this.page!.waitForTimeout(300);
+    const now = await sw.getAttribute("aria-checked").catch(() => null);
+    this.log(now === String(want) ? `Work IQ ${want ? "on" : "off"}` : "could not switch Work IQ");
   }
 
   /** Choose the model for the chat just opened. Copilot resets the picker to Auto in every new chat. */
@@ -334,8 +355,13 @@ export class CopilotDriver implements ChatBackend {
     await this.openChat();
     const page = this.page!;
     const out: Record<string, boolean> = { signedIn: !isLoginUrl(page.url()) };
+    // Parts of the composer render a moment after it appears.
     for (const [k, s] of Object.entries({ composer: SEL.composer, fileInput: SEL.fileInput, modelPicker: SEL.modelPicker })) {
-      out[k] = (await page.locator(s).count()) > 0;
+      out[k] = await page
+        .locator(s)
+        .first()
+        .waitFor({ state: "attached", timeout: 10_000 })
+        .then(() => true, () => false);
     }
     return out;
   }

@@ -155,6 +155,7 @@ function driver(headed = flags.headed!) {
     inlineLimit: Number(flags["inline-limit"]),
     uploadDir: process.env.CORTANA_UPLOAD_DIR ?? "cortana",
     log: dim,
+    workIq: process.env.CORTANA_WORK_IQ ? process.env.CORTANA_WORK_IQ === "1" : (loadConfig().workIq ?? false),
     onModels: cacheModels,
   });
 }

@@ -15,6 +15,8 @@ export const SEL = {
   lastReply: '[data-testid="lastChatMessage"] [data-testid="markdown-reply"]',
   /** Model/mode picker above the chat; aria-label is "<current choice>, Model Selector". Probed with scripts/probe-models*.ts. */
   modelPicker: 'button[aria-label$="Model Selector"]',
+  /** Grounds replies in work data (mail, files, meetings). The setting persists across chats. Probed with scripts/probe-workiq.ts. */
+  workIqSwitch: '[role=switch][aria-label="Work IQ"]',
   /** Any open menu (Copilot also keeps hidden ones in the DOM). */
   openMenu: "[role=menu]:visible",
   /**
