@@ -1,3 +1,4 @@
+import { pickAttachments } from "./attachments.ts";
 import { ChatMemory } from "./memory.ts";
 import { renderDelta, renderPrompt, renderRepair, type PromptOptions } from "./prompt.ts";
 import { parseReply } from "./toolparse.ts";
@@ -39,11 +40,17 @@ export function createEngine(backend: ChatBackend, cfg: EngineOptions = {}): Eng
         async (chat) => {
           // The backend decides whether the resume worked (another request may have taken the tab).
           const resumed = reuse !== null && !chat.fresh;
-          const prompt = resumed ? renderDelta(reuse.delta, req, cfg.prompt) : renderPrompt(req, cfg.prompt);
+          // A continued chat already holds earlier files; upload only the new ones.
+          const attachments = pickAttachments(resumed ? reuse.delta : req.messages);
+          const attached = new Set(attachments.map((a) => a.name));
+          const prompt = resumed
+            ? renderDelta(reuse.delta, req, cfg.prompt, attached)
+            : renderPrompt(req, cfg.prompt, attached);
           log(resumed ? `continuing chat #${chat.id} (+${reuse.delta.length} message(s))` : `new chat #${chat.id}`);
+          if (attachments.length) log(`attaching ${attachments.map((a) => a.name).join(", ")}`);
 
           let sent = prompt.length;
-          let result = parseReply(await chat.send(prompt, { signal: opts.signal }), tools, idPrefix);
+          let result = parseReply(await chat.send(prompt, { signal: opts.signal, attachments }), tools, idPrefix);
 
           if (result.errors.length && result.calls.length === 0 && !opts.signal?.aborted) {
             log(`repairing tool call: ${result.errors.join("; ")}`);
@@ -62,7 +69,7 @@ export function createEngine(backend: ChatBackend, cfg: EngineOptions = {}): Eng
           if (completion.text) opts.onText?.(completion.text);
           return completion;
         },
-        { resume: reuse?.chatId, signal: opts.signal },
+        { resume: reuse?.chatId, signal: opts.signal, session: req.session },
       );
     } catch (e) {
       // A failed or aborted turn leaves the chat in an unknown state.

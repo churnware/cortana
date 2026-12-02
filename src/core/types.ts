@@ -25,10 +25,18 @@ export interface ToolCall {
   arguments: Record<string, unknown>;
 }
 
+/** A file (image, PDF, ...) that came with a user message or tool result. */
+export interface Attachment {
+  /** Unique, stable file name (includes a content hash). */
+  name: string;
+  mimeType: string;
+  data: Uint8Array;
+}
+
 export type Message =
-  | { role: "user"; content: string }
+  | { role: "user"; content: string; attachments?: Attachment[] }
   | { role: "assistant"; content: string; toolCalls?: ToolCall[] }
-  | { role: "tool"; toolCallId: string; toolName?: string; content: string; isError?: boolean };
+  | { role: "tool"; toolCallId: string; toolName?: string; content: string; isError?: boolean; attachments?: Attachment[] };
 
 export type ToolChoice = "auto" | "none" | "required" | { name: string };
 
@@ -38,6 +46,8 @@ export interface ChatRequest {
   messages: Message[];
   tools: ToolDef[];
   toolChoice: ToolChoice;
+  /** The harness's own session id (e.g. Claude Code's), used to file uploads per session. */
+  session?: string;
 }
 
 export type StopReason = "end_turn" | "tool_use";
@@ -55,13 +65,21 @@ export interface ChatHandle {
   /** True if this is a brand-new, empty chat (the requested resume was not possible or not asked for). */
   readonly fresh: boolean;
   /** Send a message and resolve with the full reply text (markdown). */
-  send(prompt: string, opts?: { signal?: AbortSignal }): Promise<string>;
+  send(prompt: string, opts?: SendOptions): Promise<string>;
+}
+
+export interface SendOptions {
+  signal?: AbortSignal;
+  /** Files uploaded with this message. */
+  attachments?: Attachment[];
 }
 
 export interface WithChatOptions {
   /** Continue this chat if it is still current and usable; otherwise a fresh chat is opened. */
   resume?: number;
   signal?: AbortSignal;
+  /** Harness session the turn belongs to; uploads are filed under it. */
+  session?: string;
 }
 
 /** Something that hosts Copilot chats: the browser driver, or a mock in tests. */

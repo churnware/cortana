@@ -1,7 +1,8 @@
 import type { Engine } from "../core/engine.ts";
 import { renderPrompt } from "../core/prompt.ts";
 import { newId } from "../core/toolparse.ts";
-import type { ChatRequest, Message, ToolChoice } from "../core/types.ts";
+import { fromBase64 } from "../core/attachments.ts";
+import type { Attachment, ChatRequest, Message, ToolChoice } from "../core/types.ts";
 import { estimateTokens, json, sseStream } from "./sse.ts";
 
 type Block =
@@ -19,6 +20,7 @@ interface AnthropicRequest {
   tool_choice?: { type: "auto" | "any" | "none" | "tool"; name?: string };
   stream?: boolean;
   max_tokens?: number;
+  metadata?: { user_id?: string };
 }
 
 export function toCore(body: AnthropicRequest): ChatRequest {
@@ -39,23 +41,29 @@ export function toCore(body: AnthropicRequest): ChatRequest {
       messages.push({ role: "assistant", content: text, toolCalls });
       continue;
     }
-    // user: tool_results become tool messages (in order), the rest is user text.
-    const text: string[] = [];
+    // user: tool_results become tool messages (in order), the rest is user text and files.
+    const user = { text: [] as string[], files: [] as Attachment[] };
     for (const b of blocks) {
       if (b.type === "tool_result") {
         const r = b as Extract<Block, { type: "tool_result" }>;
+        const out = collect(typeof r.content === "string" ? [{ type: "text", text: r.content }] : (r.content ?? []));
         messages.push({
           role: "tool",
           toolCallId: r.tool_use_id,
           toolName: toolNames.get(r.tool_use_id),
-          content: flatten(r.content),
+          content: out.text.join("\n"),
           isError: r.is_error,
+          ...(out.files.length ? { attachments: out.files } : {}),
         });
-      } else if (b.type === "text") text.push((b as { text: string }).text);
-      else if (b.type === "image") text.push("[image omitted: not supported by cortana]");
-      else if (b.type === "document") text.push("[document omitted: not supported by cortana]");
+      } else {
+        const out = collect([b]);
+        user.text.push(...out.text);
+        user.files.push(...out.files);
+      }
     }
-    if (text.length) messages.push({ role: "user", content: text.join("\n") });
+    if (user.text.length || user.files.length) {
+      messages.push({ role: "user", content: user.text.join("\n"), ...(user.files.length ? { attachments: user.files } : {}) });
+    }
   }
 
   return {
@@ -69,13 +77,50 @@ export function toCore(body: AnthropicRequest): ChatRequest {
   };
 }
 
-function flatten(c: string | Block[] | undefined): string {
-  if (c === undefined) return "";
-  if (typeof c === "string") return c;
-  return c
-    .map((b) => (b.type === "text" ? (b as { text: string }).text : b.type === "image" ? "[image omitted]" : ""))
-    .filter(Boolean)
-    .join("\n");
+type Source =
+  | { type: "base64"; media_type: string; data: string }
+  | { type: "text"; media_type?: string; data: string }
+  | { type: "content"; content: string | Block[] }
+  | { type: "url"; url: string }
+  | { type: "file"; file_id: string };
+
+/** Text and files from content blocks. Images and binary documents become attachments. */
+function collect(blocks: Block[]): { text: string[]; files: Attachment[] } {
+  const text: string[] = [];
+  const files: Attachment[] = [];
+  for (const b of blocks) {
+    if (b.type === "text") {
+      text.push((b as { text: string }).text);
+      continue;
+    }
+    if (b.type !== "image" && b.type !== "document") continue;
+    const src = (b as { source?: Source }).source;
+    const t = (b as { title?: unknown }).title;
+    const title = typeof t === "string" ? t : undefined;
+    const kind = b.type;
+    if (src?.type === "base64") files.push(fromBase64(src.media_type, src.data, title));
+    else if (src?.type === "text") text.push(`[Document${title ? `: ${title}` : ""}]\n${src.data}\n[End of document]`);
+    else if (src?.type === "content") {
+      const inner = collect(typeof src.content === "string" ? [{ type: "text", text: src.content }] : src.content);
+      text.push(`[Document${title ? `: ${title}` : ""}]\n${inner.text.join("\n")}\n[End of document]`);
+      files.push(...inner.files);
+    } else if (src?.type === "url") text.push(`[${kind} at ${src.url}]`);
+    else text.push(`[${kind} omitted: this kind of source is not supported by cortana]`);
+  }
+  return { text, files };
+}
+
+/** Claude Code names its session in a header (and in metadata.user_id). */
+export function sessionOf(req: Request, body: AnthropicRequest): string | undefined {
+  const header = req.headers.get("x-claude-code-session-id");
+  if (header) return header;
+  const uid = body.metadata?.user_id;
+  if (!uid) return undefined;
+  try {
+    const parsed = JSON.parse(uid) as { session_id?: string };
+    if (parsed.session_id) return parsed.session_id;
+  } catch {}
+  return uid.match(/session_([0-9a-f-]{8,})/i)?.[1];
 }
 
 function choice(tc: AnthropicRequest["tool_choice"]): ToolChoice {
@@ -93,7 +138,7 @@ function choice(tc: AnthropicRequest["tool_choice"]): ToolChoice {
 
 export async function handleMessages(req: Request, engine: Engine, log: (m: string) => void): Promise<Response> {
   const body = (await req.json()) as AnthropicRequest;
-  const core = toCore(body);
+  const core = { ...toCore(body), session: sessionOf(req, body) };
   const id = newId("msg_");
   const inputTokens = estimateTokens(renderPrompt(core));
 

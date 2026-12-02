@@ -8,13 +8,6 @@
 <p align="center"><em>Microsoft 365 Copilot Chat as a model backend for coding agents.</em></p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/runtime-Bun-408cff?style=flat-square&labelColor=1b2333" alt="Bun">
-  <img src="https://img.shields.io/badge/Anthropic-%2Fv1%2Fmessages-5e9fff?style=flat-square&labelColor=1b2333" alt="Anthropic API">
-  <img src="https://img.shields.io/badge/OpenAI-%2Fv1%2Fchat%2Fcompletions-7f86ff?style=flat-square&labelColor=1b2333" alt="OpenAI API">
-  <img src="https://img.shields.io/badge/tool%20calling-emulated-aa6eff?style=flat-square&labelColor=1b2333" alt="Tool calling">
-</p>
-
-<p align="center">
   <img src="media/serve.png" alt="cortana serve: the gateway online, logging Anthropic and OpenAI requests" width="100%">
 </p>
 
@@ -99,6 +92,26 @@ ANTHROPIC_BASE_URL=http://127.0.0.1:4141 ANTHROPIC_AUTH_TOKEN=cortana ANTHROPIC_
 | `bun test` | | unit tests |
 | `bun run typecheck` | `tsc --noEmit` | |
 
+## Files
+
+Images and documents in requests are attached to the Copilot message, including images that tools
+return (for example Claude Code reading a screenshot).
+
+| | |
+|---|---|
+| **Images** | sent inline with the message; not saved to OneDrive |
+| **Documents** (PDF, Office, …) | uploaded to your OneDrive under `cortana/<session id>/`, one folder per harness session |
+| **Plain-text documents** | pasted into the prompt as text |
+| **Remote URLs** | passed on as a link, not fetched |
+
+The session id comes from Claude Code's `x-claude-code-session-id` header. OpenAI-compatible clients
+can send `x-session-id`, `x-session-affinity` or the `user` field. Requests without one share a
+`cortana-<start time>` folder per `serve` run. Uploads of over-long prompts (`message.md`) go to
+the same folder.
+
+A new Copilot chat gets the 5 most recent files; older ones are named in the transcript as no
+longer attached. A continued chat only uploads files that are new since the last turn.
+
 ## Configure
 
 | | Default | |
@@ -111,7 +124,8 @@ ANTHROPIC_BASE_URL=http://127.0.0.1:4141 ANTHROPIC_AUTH_TOKEN=cortana ANTHROPIC_
 | **`CORTANA_API_KEY`** | unset | require this key (`x-api-key` or bearer) |
 | **`CORTANA_HOME`** | `~/.cortana` | profile and session |
 | **`CORTANA_CHANNEL`** | `msedge` | `msedge`, `chrome` or `chromium` |
-| **`CORTANA_DEBUG`** | unset | dump prompts and replies to `~/.cortana/debug` |
+| **`CORTANA_UPLOAD_DIR`** | `cortana` | OneDrive folder for uploaded documents; empty = Copilot's own uploads folder |
+| **`CORTANA_DEBUG`** | unset | dump prompts, replies and attached files to `~/.cortana/debug` |
 | **`NO_COLOR`** / **`FORCE_COLOR`** | unset | turn terminal colors off / on |
 
 ## Limits
@@ -121,7 +135,7 @@ ANTHROPIC_BASE_URL=http://127.0.0.1:4141 ANTHROPIC_AUTH_TOKEN=cortana ANTHROPIC_
 - A fresh chat carries the whole transcript; long tool output and old file contents are shortened.
 - Interleaved conversations (e.g. a harness's title request) take over the tab, so the next turn
   of the other conversation starts a fresh chat.
-- Images and documents in requests are replaced with a placeholder.
+- Anthropic Files API references (`file_id`) can't be resolved and are replaced with a placeholder.
 - Token counts are estimates.
 - Copilot's safety filter can refuse a turn; the refusal is returned as plain assistant text.
 
@@ -131,5 +145,3 @@ UI hooks live in `src/browser/selectors.ts`. When the Copilot UI changes, run `b
 record the page again, update the selectors, and confirm with `bun run doctor`. Use
 `bun run limit` to re-check how much text Copilot accepts. Agent guidance is in
 [AGENTS.md](AGENTS.md).
-
-<p align="center"><img src="media/divider.svg" alt="" width="100%"></p>

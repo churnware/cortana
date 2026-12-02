@@ -1,7 +1,8 @@
 import type { Engine } from "../core/engine.ts";
 import { renderPrompt } from "../core/prompt.ts";
 import { newId } from "../core/toolparse.ts";
-import type { ChatRequest, Message, ToolChoice } from "../core/types.ts";
+import { fromDataUrl } from "../core/attachments.ts";
+import type { Attachment, ChatRequest, Message, ToolChoice } from "../core/types.ts";
 import { estimateTokens, json, sseStream } from "./sse.ts";
 
 type Part = { type: "text"; text: string } | { type: "image_url" | string; [k: string]: unknown };
@@ -21,12 +22,48 @@ interface OpenAIRequest {
   tool_choice?: "auto" | "none" | "required" | { type: "function"; function: { name: string } };
   stream?: boolean;
   stream_options?: { include_usage?: boolean };
+  user?: string;
 }
 
 function text(c: OpenAIMessage["content"]): string {
-  if (!c) return "";
-  if (typeof c === "string") return c;
-  return c.map((p) => (p.type === "text" ? (p as { text: string }).text : "[image omitted: not supported by cortana]")).join("\n");
+  return parts(c).text;
+}
+
+/** Text and files of a message. Data-URL images and files become attachments. */
+function parts(c: OpenAIMessage["content"]): { text: string; files: Attachment[] } {
+  if (!c) return { text: "", files: [] };
+  if (typeof c === "string") return { text: c, files: [] };
+  const text: string[] = [];
+  const files: Attachment[] = [];
+  for (const p of c) {
+    if (p.type === "text") text.push((p as { text: string }).text);
+    else if (p.type === "image_url") {
+      const raw = (p as { image_url?: string | { url?: string } }).image_url;
+      const url = typeof raw === "string" ? raw : (raw?.url ?? "");
+      const a = fromDataUrl(url);
+      if (a) files.push(a);
+      else text.push(`[image at ${url}]`);
+    } else if (p.type === "file") {
+      const f = (p as { file?: { file_data?: string; filename?: string } }).file;
+      const a = f?.file_data ? fromDataUrl(f.file_data, f.filename) : null;
+      if (a) files.push(a);
+      else text.push(`[file${f?.filename ? ` ${f.filename}` : ""} omitted: only inline file data is supported by cortana]`);
+    } else text.push(`[${p.type} omitted: not supported by cortana]`);
+  }
+  return { text: text.join("\n"), files };
+}
+
+const withFiles = (files: Attachment[]) => (files.length ? { attachments: files } : {});
+
+/** OpenAI-compatible clients have no standard session id; accept the common headers. */
+export function sessionOf(req: Request, body: OpenAIRequest): string | undefined {
+  return (
+    req.headers.get("x-session-id") ??
+    req.headers.get("x-session-affinity") ??
+    req.headers.get("x-claude-code-session-id") ??
+    body.user ??
+    undefined
+  );
 }
 
 export function toCore(body: OpenAIRequest): ChatRequest {
@@ -39,9 +76,11 @@ export function toCore(body: OpenAIRequest): ChatRequest {
       case "developer":
         system.push(text(m.content));
         break;
-      case "user":
-        messages.push({ role: "user", content: text(m.content) });
+      case "user": {
+        const { text, files } = parts(m.content);
+        messages.push({ role: "user", content: text, ...withFiles(files) });
         break;
+      }
       case "assistant":
         messages.push({
           role: "assistant",
@@ -58,14 +97,17 @@ export function toCore(body: OpenAIRequest): ChatRequest {
           }),
         });
         break;
-      case "tool":
+      case "tool": {
+        const { text, files } = parts(m.content);
         messages.push({
           role: "tool",
           toolCallId: m.tool_call_id ?? "",
           toolName: m.name ?? toolNames.get(m.tool_call_id ?? ""),
-          content: text(m.content),
+          content: text,
+          ...withFiles(files),
         });
         break;
+      }
     }
   }
   return {
@@ -89,7 +131,7 @@ function choice(tc: OpenAIRequest["tool_choice"]): ToolChoice {
 
 export async function handleChatCompletions(req: Request, engine: Engine, log: (m: string) => void): Promise<Response> {
   const body = (await req.json()) as OpenAIRequest;
-  const core = toCore(body);
+  const core = { ...toCore(body), session: sessionOf(req, body) };
   const id = newId("chatcmpl-");
   const created = Math.floor(Date.now() / 1000);
   const promptTokens = estimateTokens(renderPrompt(core));

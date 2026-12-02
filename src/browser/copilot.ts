@@ -1,9 +1,9 @@
 import type { BrowserContext, Page } from "playwright";
-import type { ChatBackend, ChatHandle, WithChatOptions } from "../core/types.ts";
+import type { Attachment, ChatBackend, ChatHandle, WithChatOptions } from "../core/types.ts";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { CHAT_URL, HOME, LoginRequiredError, firstPage, isLoginUrl, launch, saveCookies } from "./context.ts";
-import { SEL } from "./selectors.ts";
+import { COPILOT_UPLOAD_PATH, SEL } from "./selectors.ts";
 
 const DEBUG = !!process.env.CORTANA_DEBUG;
 
@@ -13,8 +13,20 @@ export interface DriverOptions {
   inlineLimit?: number;
   /** Max time to wait for one reply. */
   replyTimeoutMs?: number;
+  /**
+   * OneDrive folder that uploaded documents are filed under, one subfolder per harness session.
+   * Empty string keeps Copilot's own uploads folder.
+   */
+  uploadDir?: string;
   log?: (msg: string) => void;
 }
+
+/** A OneDrive-safe folder name. */
+function folderName(s: string): string {
+  return s.replace(/["*:<>?/\\|#%]+/g, "-").replace(/^[\s.]+|[\s.]+$/g, "").slice(0, 100) || "session";
+}
+
+const IMAGE_EXT = /\.(png|jpe?g|gif|webp|bmp|svg)$/i;
 
 /**
  * Captures what Copilot's own "Copy" buttons write, without touching the OS clipboard.
@@ -49,6 +61,9 @@ export class CopilotDriver implements ChatBackend {
   /** The chat currently open in the tab; id 0 means none that can be resumed. */
   private chat = { id: 0, url: "" };
   private chatSeq = 0;
+  /** Session subfolder for uploads; requests without a harness session share one per run. */
+  private readonly runFolder = `cortana-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-")}`;
+  private uploadFolder = this.runFolder;
 
   constructor(private opts: DriverOptions) {
     this.log = opts.log ?? (() => {});
@@ -57,6 +72,20 @@ export class CopilotDriver implements ChatBackend {
   async start(): Promise<void> {
     this.ctx = await launch({ headless: this.opts.headless });
     await this.ctx.addInitScript(clipboardTrap);
+    const dir = this.opts.uploadDir?.split(/[\\/]+/).filter(Boolean).map(folderName) ?? [];
+    if (dir.length) {
+      // Copilot uploads documents through Graph by path; point that path at our folder instead.
+      await this.ctx.route(
+        (url) => url.pathname.includes(COPILOT_UPLOAD_PATH),
+        (route) => {
+          const target = [...dir, folderName(this.uploadFolder)].map(encodeURIComponent).join("/");
+          const url = route.request().url().replace(COPILOT_UPLOAD_PATH, `/me/drive/root:/${target}/`);
+          const file = decodeURIComponent(url.split(`${target}/`)[1]?.split(":")[0] ?? "");
+          this.log(`filing ${file} in OneDrive/${[...dir, folderName(this.uploadFolder)].join("/")}`);
+          return route.continue({ url });
+        },
+      );
+    }
     this.page = await firstPage(this.ctx);
     await this.openChat();
     await saveCookies(this.ctx);
@@ -82,8 +111,13 @@ export class CopilotDriver implements ChatBackend {
         this.chat = { id: ++this.chatSeq, url: "" };
       }
       const id = this.chat.id;
+      this.uploadFolder = opts.session ?? this.runFolder;
       try {
-        return await fn({ id, fresh, send: (prompt, o) => this.send(prompt, o?.signal ?? opts.signal) });
+        return await fn({
+          id,
+          fresh,
+          send: (prompt, o) => this.send(prompt, o?.signal ?? opts.signal, o?.attachments ?? []),
+        });
       } catch (e) {
         this.chat = { id: 0, url: "" }; // unknown state: never resume it
         throw e;
@@ -116,15 +150,22 @@ export class CopilotDriver implements ChatBackend {
     throw new Error("Copilot composer did not appear (UI changed? run `cortana doctor`)");
   }
 
-  private async send(prompt: string, signal?: AbortSignal): Promise<string> {
+  private async send(prompt: string, signal?: AbortSignal, attachments: Attachment[] = []): Promise<string> {
     const page = this.page!;
     const before = await page.locator(SEL.copyResponse).count();
     // In a continued chat the previous reply is still on screen; it must not count as the new one.
     const prevText = before ? await page.locator(SEL.lastReply).last().innerText({ timeout: 1_000 }).catch(() => "") : "";
     const t0 = Date.now();
 
-    if (prompt.length > (this.opts.inlineLimit ?? Infinity)) await this.attach(prompt);
-    else await this.type(prompt);
+    const files = attachments.map((a) => ({ name: a.name, mimeType: a.mimeType, buffer: Buffer.from(a.data) }));
+    const tooLong = prompt.length > (this.opts.inlineLimit ?? Infinity);
+    if (tooLong) files.push({ name: "message.md", mimeType: "text/markdown", buffer: Buffer.from(prompt, "utf8") });
+    if (files.length) await this.upload(files);
+    await this.type(
+      tooLong
+        ? "My message was too long to paste, so it's in the attached message.md. Please read all of it and reply to it."
+        : prompt,
+    );
     await this.submit();
     this.log(`sent ${prompt.length.toLocaleString()} chars`);
 
@@ -183,6 +224,7 @@ export class CopilotDriver implements ChatBackend {
       const stamp = new Date().toISOString().replace(/[:.]/g, "-");
       writeFileSync(join(dir, `${stamp}-prompt.md`), prompt);
       writeFileSync(join(dir, `${stamp}-reply.md`), markdown);
+      for (const a of attachments) writeFileSync(join(dir, `${stamp}-file-${a.name}`), a.data);
     }
     this.log(`reply ${markdown.length.toLocaleString()} chars in ${((Date.now() - t0) / 1000).toFixed(1)}s`);
     if (this.ctx) await saveCookies(this.ctx).catch(() => {});
@@ -216,16 +258,31 @@ export class CopilotDriver implements ChatBackend {
     throw new Error(`Message stayed in the Copilot composer (send failed). Visible buttons: ${labels.join(" | ")}`);
   }
 
-  /** Upload long prompts as a markdown file and send a short pointer message. */
-  private async attach(prompt: string): Promise<void> {
+  /**
+   * Attach files in the composer and wait until each is ready: images are ready once their chip
+   * shows; documents once OneDrive has them (the chip id turns into an "SPO_" item id).
+   */
+  private async upload(files: { name: string; mimeType: string; buffer: Buffer }[]): Promise<void> {
     const page = this.page!;
-    await page.locator(SEL.fileInput).setInputFiles({
-      name: "message.md",
-      mimeType: "text/markdown",
-      buffer: Buffer.from(prompt, "utf8"),
-    });
-    await page.waitForTimeout(3_000);
-    await this.type("My message was too long to paste, so it's in the attached message.md. Please read all of it and reply to it.");
+    await page.locator(SEL.fileInput).setInputFiles(files);
+    const chips = page.locator(SEL.attachmentChip);
+    const deadline = Date.now() + 90_000;
+    let pending = files.map((f) => f.name);
+    while (Date.now() < deadline) {
+      const ready = await chips
+        .evaluateAll((els) => els.map((e) => ({ name: e.getAttribute("aria-label") ?? "", id: e.id })))
+        .catch(() => []);
+      pending = files
+        .map((f) => f.name)
+        .filter((n) => !ready.some((c) => c.name === n && (IMAGE_EXT.test(n) || c.id.startsWith("SPO_"))));
+      if (!pending.length) {
+        this.log(`uploaded ${files.length} file(s)`);
+        return;
+      }
+      await page.waitForTimeout(400);
+    }
+    // Chips exist but never got an id we recognise: the UI may have changed. Send anyway.
+    this.log(`upload not confirmed for ${pending.join(", ")}; sending anyway`);
   }
 
   private async copyLastReply(): Promise<string | null> {

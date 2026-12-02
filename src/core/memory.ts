@@ -48,12 +48,17 @@ function headerKey(req: ChatRequest): string {
 function fingerprint(m: Message): string {
   switch (m.role) {
     case "user":
-      return hash(`u\u0000${m.content}`);
+      return hash(`u\u0000${m.content}\u0000${files(m.attachments)}`);
     case "tool":
-      return hash(`t\u0000${m.toolCallId}\u0000${m.isError ? 1 : 0}\u0000${m.content}`);
+      return hash(`t\u0000${m.toolCallId}\u0000${m.isError ? 1 : 0}\u0000${m.content}\u0000${files(m.attachments)}`);
     case "assistant":
       return hash(`a\u0000${m.content.trim()}\u0000${(m.toolCalls ?? []).map((c) => `${c.id}:${c.name}`).join(",")}`);
   }
+}
+
+/** Attachment names embed a content hash, so names alone identify the files. */
+function files(list?: { name: string }[]): string {
+  return (list ?? []).map((a) => a.name).join(",");
 }
 
 function hash(s: string): string {

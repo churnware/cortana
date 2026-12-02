@@ -52,6 +52,7 @@ function driver(headed = flags.headed!) {
   return new CopilotDriver({
     headless: !headed,
     inlineLimit: Number(flags["inline-limit"]),
+    uploadDir: process.env.CORTANA_UPLOAD_DIR ?? "cortana",
     log: dim,
   });
 }

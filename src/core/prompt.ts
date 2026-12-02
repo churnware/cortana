@@ -31,7 +31,7 @@ export const FENCE = "```";
 export const TOOL_TAG = "tool_call";
 
 /** Render a whole request into the single text message sent to Copilot. */
-export function renderPrompt(req: ChatRequest, opts: PromptOptions = {}): string {
+export function renderPrompt(req: ChatRequest, opts: PromptOptions = {}, attached?: AttachedSet): string {
   const o = { ...DEFAULTS, ...opts };
   const useTools = req.tools.length > 0 && req.toolChoice !== "none";
 
@@ -47,7 +47,7 @@ export function renderPrompt(req: ChatRequest, opts: PromptOptions = {}): string
   const headText = head.join("\n\n");
   const tail = renderTail(req.messages, useTools, req.toolChoice);
   const budget = Math.max(2_000, o.maxChars - headText.length - tail.length);
-  const transcript = renderTranscript(req.messages, o, budget);
+  const transcript = renderTranscript(req.messages, o, budget, attached);
 
   return [headText, section("Our conversation so far", transcript), tail].join("\n\n");
 }
@@ -56,11 +56,11 @@ export function renderPrompt(req: ChatRequest, opts: PromptOptions = {}): string
  * Follow-up message for a chat that already holds the earlier conversation: only the messages
  * that arrived since our last reply (tool results, new user input) plus the closing ask.
  */
-export function renderDelta(delta: Message[], req: ChatRequest, opts: PromptOptions = {}): string {
+export function renderDelta(delta: Message[], req: ChatRequest, opts: PromptOptions = {}, attached?: AttachedSet): string {
   const o = { ...DEFAULTS, ...opts };
   const useTools = req.tools.length > 0 && req.toolChoice !== "none";
   const body = mergeUserRuns(delta)
-    .map((m) => renderMessage(m, o.maxToolResult, o.maxCallArg))
+    .map((m) => renderMessage(m, o.maxToolResult, o.maxCallArg, attached))
     .join("\n\n");
   return [body, renderTail(req.messages, useTools, req.toolChoice)].join("\n\n");
 }
@@ -153,17 +153,25 @@ export function mergeUserRuns(messages: Message[]): Message[] {
   const out: Message[] = [];
   for (const m of messages) {
     const prev = out.at(-1);
-    if (m.role === "user" && prev?.role === "user") out[out.length - 1] = { role: "user", content: `${prev.content}\n\n${m.content}` };
-    else out.push(m);
+    if (m.role === "user" && prev?.role === "user") {
+      const attachments = [...(prev.attachments ?? []), ...(m.attachments ?? [])];
+      out[out.length - 1] = {
+        role: "user",
+        content: [prev.content, m.content].filter(Boolean).join("\n\n"),
+        ...(attachments.length ? { attachments } : {}),
+      };
+    } else out.push(m);
   }
   return out;
 }
 
-function renderTranscript(all: Message[], o: Required<PromptOptions>, budget: number): string {
+function renderTranscript(all: Message[], o: Required<PromptOptions>, budget: number, attached: AttachedSet): string {
   const messages = mergeUserRuns(all);
   const recentFrom = Math.max(0, messages.length - o.recentTurns);
   const rendered = messages.map((m, i) =>
-    i >= recentFrom ? renderMessage(m, o.maxToolResult, o.maxCallArg) : renderMessage(m, o.maxOldToolResult, o.maxOldCallArg),
+    i >= recentFrom
+      ? renderMessage(m, o.maxToolResult, o.maxCallArg, attached)
+      : renderMessage(m, o.maxOldToolResult, o.maxOldCallArg, attached),
   );
 
   let total = rendered.reduce((n, r) => n + r.length + 2, 0);
@@ -185,10 +193,27 @@ function renderTranscript(all: Message[], o: Required<PromptOptions>, budget: nu
   return out.join("\n\n");
 }
 
-function renderMessage(m: Message, maxResult: number, maxArg: number): string {
+/**
+ * Names of the files uploaded with this Copilot message. Files of earlier turns that are not
+ * re-sent are named as no longer attached, so Copilot doesn't look for them. `undefined` = all.
+ */
+export type AttachedSet = ReadonlySet<string> | undefined;
+
+function fileNotes(m: Message, attached: AttachedSet): string {
+  if (m.role === "assistant" || !m.attachments?.length) return "";
+  return m.attachments
+    .map((a) =>
+      !attached || attached.has(a.name)
+        ? `\n[Attached file: ${a.name}, please look at it]`
+        : `\n[File ${a.name} was shared earlier and is no longer attached]`,
+    )
+    .join("");
+}
+
+function renderMessage(m: Message, maxResult: number, maxArg: number, attached?: AttachedSet): string {
   switch (m.role) {
     case "user":
-      return `[ME]\n${m.content}`;
+      return `[ME]\n${m.content}${fileNotes(m, attached)}`.trimEnd();
     case "assistant": {
       const parts = [`[YOU]`];
       if (m.content.trim()) parts.push(m.content.trim());
@@ -197,7 +222,7 @@ function renderMessage(m: Message, maxResult: number, maxArg: number): string {
     }
     case "tool": {
       const what = `${m.toolName ?? "action"}, id ${m.toolCallId}${m.isError ? ", failed" : ""}`;
-      return `[RESULT of ${what}]\n${clipMiddle(m.content, maxResult)}\n[END RESULT]`;
+      return `[RESULT of ${what}]\n${clipMiddle(m.content, maxResult)}${fileNotes(m, attached)}\n[END RESULT]`;
     }
   }
 }
