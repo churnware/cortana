@@ -1,0 +1,229 @@
+import { FENCE, TOOL_TAG } from "./prompt.ts";
+import type { ToolCall, ToolDef } from "./types.ts";
+
+export interface ParseResult {
+  /** Assistant prose (everything before the first tool call). */
+  text: string;
+  calls: ToolCall[];
+  errors: string[];
+}
+
+const ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+export function newId(prefix: string): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(24));
+  let s = "";
+  for (const b of bytes) s += ALPHABET[b % ALPHABET.length];
+  return `${prefix}${s}`;
+}
+
+/** Start of a fenced block that may hold a tool call: ```tool_call, ```tool, ```json (or no tag). */
+const FENCE_RE = /```[ \t]*(tool_call|tool|json|jsonc)?[ \t]*\r?\n?/g;
+
+export function parseReply(raw: string, tools: ToolDef[], idPrefix = "call_"): ParseResult {
+  const reply = raw.replace(/\r\n/g, "\n");
+  if (tools.length === 0) return { text: reply.trim(), calls: [], errors: [] };
+
+  const byName = new Map(tools.map((t) => [t.name.toLowerCase(), t]));
+  const calls: ToolCall[] = [];
+  const errors: string[] = [];
+  let firstCallAt = -1;
+
+  FENCE_RE.lastIndex = 0;
+  let m: RegExpExecArray | null;
+  while ((m = FENCE_RE.exec(reply))) {
+    const tag = m[1] ?? "";
+    const explicit = tag === "tool_call" || tag === "tool";
+    const start = m.index + m[0].length;
+    const objStart = skipWs(reply, start);
+    if (reply[objStart] !== "{") {
+      if (explicit) errors.push(`${TOOL_TAG} block does not start with a JSON object`);
+      skipFence(reply, start);
+      continue;
+    }
+    const end = matchBrace(reply, objStart);
+    if (end < 0) {
+      if (explicit) {
+        errors.push(`${TOOL_TAG} block has unbalanced braces (truncated JSON?)`);
+        firstCallAt = firstCallAt < 0 ? m.index : firstCallAt;
+      }
+      break;
+    }
+    const json = reply.slice(objStart, end + 1);
+    const parsed = parseLoose(json);
+    const after = reply.indexOf(FENCE, end + 1);
+    FENCE_RE.lastIndex = after < 0 ? end + 1 : after + FENCE.length;
+
+    if (!parsed.ok) {
+      if (explicit) {
+        errors.push(`invalid JSON in ${TOOL_TAG} block: ${parsed.error}`);
+        firstCallAt = firstCallAt < 0 ? m.index : firstCallAt;
+      }
+      continue;
+    }
+    const call = toCall(parsed.value);
+    if (!call) {
+      if (explicit) {
+        errors.push(`${TOOL_TAG} JSON must look like {"name": ..., "arguments": {...}}`);
+        firstCallAt = firstCallAt < 0 ? m.index : firstCallAt;
+      }
+      continue;
+    }
+    const def = byName.get(call.name.toLowerCase());
+    if (!def) {
+      // A ```json block that merely resembles a call is treated as prose.
+      if (explicit) {
+        errors.push(`unknown tool "${call.name}" (available: ${tools.map((t) => t.name).join(", ")})`);
+        firstCallAt = firstCallAt < 0 ? m.index : firstCallAt;
+      }
+      continue;
+    }
+    firstCallAt = firstCallAt < 0 ? m.index : firstCallAt;
+    calls.push({ id: newId(idPrefix), name: def.name, arguments: call.arguments });
+  }
+
+  const text = (firstCallAt < 0 ? reply : reply.slice(0, firstCallAt)).trim();
+  return { text, calls, errors };
+
+  function skipFence(s: string, from: number) {
+    const close = s.indexOf(FENCE, from);
+    FENCE_RE.lastIndex = close < 0 ? s.length : close + FENCE.length;
+  }
+}
+
+function toCall(v: unknown): { name: string; arguments: Record<string, unknown> } | null {
+  if (!v || typeof v !== "object" || Array.isArray(v)) return null;
+  const o = v as Record<string, unknown>;
+  const name = o.name ?? o.tool ?? o.tool_name;
+  if (typeof name !== "string" || !name) return null;
+  let args = o.arguments ?? o.args ?? o.input ?? o.parameters ?? {};
+  if (typeof args === "string") {
+    const p = parseLoose(args);
+    args = p.ok ? p.value : { input: args };
+  }
+  if (!args || typeof args !== "object" || Array.isArray(args)) return null;
+  return { name, arguments: args as Record<string, unknown> };
+}
+
+function skipWs(s: string, i: number): number {
+  while (i < s.length && /\s/.test(s[i]!)) i++;
+  return i;
+}
+
+/** Index of the brace matching s[start] === "{", honoring JSON strings; -1 if unbalanced. */
+export function matchBrace(s: string, start: number): number {
+  let depth = 0;
+  let inStr: string | null = null;
+  for (let i = start; i < s.length; i++) {
+    const c = s[i]!;
+    if (inStr) {
+      if (c === "\\") i++;
+      else if (c === inStr) inStr = null;
+      continue;
+    }
+    if (c === '"' || c === "“" || c === "”") inStr = c === '"' ? '"' : "”";
+    else if (c === "{") depth++;
+    else if (c === "}" && --depth === 0) return i;
+  }
+  return -1;
+}
+
+type Loose = { ok: true; value: unknown } | { ok: false; error: string };
+
+/** JSON.parse, then progressively more aggressive repairs of common chat-UI mangling. */
+export function parseLoose(text: string): Loose {
+  const attempts = [
+    (s: string) => s,
+    (s: string) => s.replace(/[“”]/g, '"').replace(/[‘’]/g, "'"),
+    fixInvalidEscapes,
+    escapeRawNewlinesInStrings,
+    (s: string) => s.replace(/,\s*([}\]])/g, "$1"),
+  ];
+  let s = text;
+  let firstErr = "";
+  for (const fix of attempts) {
+    s = fix(s);
+    try {
+      return { ok: true, value: JSON.parse(s) };
+    } catch (e) {
+      firstErr ||= (e as Error).message;
+    }
+  }
+  return { ok: false, error: firstErr };
+}
+
+/** Markdown renderers love `\_`, `\*`, `\#`: drop backslashes that are not valid JSON escapes. */
+function fixInvalidEscapes(s: string): string {
+  return s.replace(/\\(.)/gs, (all, c: string) => ('"\\/bfnrtu'.includes(c) ? all : c));
+}
+
+/** Literal newlines/tabs inside JSON strings → escaped. */
+function escapeRawNewlinesInStrings(s: string): string {
+  let out = "";
+  let inStr = false;
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i]!;
+    if (inStr) {
+      if (c === "\\") {
+        out += c + (s[i + 1] ?? "");
+        i++;
+        continue;
+      }
+      if (c === '"') inStr = false;
+      else if (c === "\n") {
+        out += "\\n";
+        continue;
+      } else if (c === "\r") continue;
+      else if (c === "\t") {
+        out += "\\t";
+        continue;
+      }
+    } else if (c === '"') inStr = true;
+    out += c;
+  }
+  return out;
+}
+
+/**
+ * Incremental filter for streaming: given cumulative reply snapshots, yields only prose that is
+ * definitely not part of a tool call, so protocol JSON never leaks to the harness as text.
+ */
+export class ProseStreamer {
+  private emitted = 0;
+  private stopped = false;
+  private static MARK = FENCE + TOOL_TAG;
+
+  /** Returns the new safe text delta for this snapshot ("" if none). */
+  push(full: string): string {
+    if (this.stopped) return "";
+    const s = full.replace(/\r\n/g, "\n");
+    const mark = s.indexOf(ProseStreamer.MARK, this.emitted);
+    let safeEnd: number;
+    if (mark >= 0) {
+      safeEnd = mark;
+      this.stopped = true;
+    } else {
+      safeEnd = s.length;
+      // Hold back a trailing partial "```tool_call" prefix.
+      for (let k = Math.min(ProseStreamer.MARK.length - 1, s.length); k > 0; k--) {
+        if (ProseStreamer.MARK.startsWith(s.slice(s.length - k))) {
+          safeEnd = s.length - k;
+          break;
+        }
+      }
+    }
+    if (safeEnd <= this.emitted) return "";
+    const delta = s.slice(this.emitted, safeEnd);
+    this.emitted = safeEnd;
+    return delta;
+  }
+
+  /** True once a tool-call fence has started; everything after it is protocol, not prose. */
+  get sawToolCall(): boolean {
+    return this.stopped;
+  }
+
+  /** Everything not yet emitted (used to flush at end of reply). */
+  rest(full: string): string {
+    return full.replace(/\r\n/g, "\n").slice(this.emitted).trimEnd();
+  }
+}
