@@ -19,8 +19,25 @@ export function newId(prefix: string): string {
 /** Start of a fenced block that may hold a tool call: ```tool_call, ```tool, ```json (or no tag). */
 const FENCE_RE = /```[ \t]*(tool_call|tool|json|jsonc)?[ \t]*\r?\n?/g;
 
+/**
+ * Copilot heads a code block in a language it can't highlight with the language it fell back to and
+ * a notice, and both land in the reply text (seen Dec 2026):
+ *   Plain Text
+ *   tool_call isn’t fully supported. Syntax highlighting is based on Plain Text.
+ * Group 1 is the label line above the notice, group 2 the language the notice names.
+ */
+const HIGHLIGHT_NOTICE =
+  /(^|\n)(?:[ \t]*([^\n]{1,40}?)[ \t]*\n)?[ \t]*[^\s\n]{1,40} isn['’]t fully supported\. Syntax highlighting is based on ([^\n]{1,40}?)\.[ \t]*(?=\n|$)/g;
+
+/** Remove Copilot's highlighting notices, and the label line above each when it names the same language. */
+export function stripHighlightNotices(text: string): string {
+  return text.replace(HIGHLIGHT_NOTICE, (_all, lead: string, label: string | undefined, lang: string) =>
+    label && label.toLowerCase() !== lang.toLowerCase() ? `${lead}${label}` : "",
+  );
+}
+
 export function parseReply(raw: string, tools: ToolDef[], idPrefix = "call_"): ParseResult {
-  const reply = raw.replace(/\r\n/g, "\n");
+  const reply = stripHighlightNotices(raw.replace(/\r\n/g, "\n"));
   if (tools.length === 0) return { text: reply.trim(), calls: [], errors: [] };
 
   const byName = new Map(tools.map((t) => [t.name.toLowerCase(), t]));

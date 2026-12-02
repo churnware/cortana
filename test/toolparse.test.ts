@@ -100,3 +100,25 @@ describe("unfenced calls (Copilot copy output)", () => {
     expect(parseReply("Format it as json", tools).text).toBe("Format it as json");
   });
 });
+
+describe("Copilot's syntax-highlighting notice", () => {
+  const notice = "Plain Text\ntool_call isn’t fully supported. Syntax highlighting is based on Plain Text.";
+
+  test("is dropped from the prose before a tool call (as seen in a pi session)", () => {
+    const r = parseReply(`${notice}\n${call('{"name": "Bash", "arguments": {"command": "ls"}}')}`, tools);
+    expect(r.calls).toHaveLength(1);
+    expect(r.text).toBe("");
+  });
+
+  test("is dropped before a bare call, keeping the note above it", () => {
+    const r = parseReply(`Checking the folder.\n${notice}\n{"name": "Bash", "arguments": {"command": "ls"}}`, tools);
+    expect(r.calls).toHaveLength(1);
+    expect(r.text).toBe("Checking the folder.");
+  });
+
+  test("is dropped from a plain reply, but a prose line above it stays", () => {
+    const reply = "Here is the config:\nyaml isn't fully supported. Syntax highlighting is based on Plain Text.\nkey: value";
+    expect(parseReply(reply, tools).text).toBe("Here is the config:\nkey: value");
+    expect(parseReply(`Done.\n${notice}\nhello`, []).text).toBe("Done.\nhello");
+  });
+});

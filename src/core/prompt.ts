@@ -122,7 +122,9 @@ function renderProtocol(tools: ToolDef[], choice: ToolChoice, o: Required<Prompt
     `{"name": "<action name>", "arguments": {<the action's parameters>}}`,
     FENCE,
     "",
-    `- A short note before the blocks is welcome, and you can include several ${TOOL_TAG} blocks; I run them in order.`,
+    `- A short note before the blocks is welcome, and you can include several ${TOOL_TAG} blocks, but I may run ` +
+      "them all at the same time. Only group actions that don't depend on each other. When one needs another's " +
+      "result (reading a file another action writes, using an id it returns), send it in your next message, after my reply.",
     "- Please end your message after the last block and wait for me: I'll reply with the results. " +
       "Don't guess what the results will be.",
     "- Keep the JSON valid: double quotes, and \\n for line breaks inside strings.",
