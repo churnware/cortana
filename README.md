@@ -48,16 +48,9 @@ irm https://raw.githubusercontent.com/churnware/cortana/main/install.ps1 | iex
 curl -fsSL https://raw.githubusercontent.com/churnware/cortana/main/install.sh | bash
 ```
 
-It installs the latest [release](https://github.com/churnware/cortana/releases) to
-`%LOCALAPPDATA%\cortana` or `~/.local/share/cortana`; override with `CORTANA_INSTALL_DIR`, pick a
-branch or tag with `CORTANA_REF` (e.g. `main` for the bleeding edge), and skip the PATH prompt with
-`CORTANA_ADD_TO_PATH=1` or `0`.
+**Updates**
 
-**Updating.** cortana checks GitHub for a newer release once a day and says so under the banner.
-`cortana update` stops a background gateway and installs the latest release in place; your sign-in
-and settings in `~/.cortana` are kept. `cortana --version` prints the installed version. Set
-`CORTANA_NO_UPDATE_CHECK=1` to turn the check off; installs from a branch or a git checkout never
-check.
+Cortana checks GitHub daily for new releases when running, and will inform you if it's out of date.
 
 <details>
 <summary>From source</summary>
@@ -84,35 +77,9 @@ cortana doctor    # check sign-in and the Copilot UI hooks
   </tr>
 </table>
 
-## Launch
-
-`cortana launch <client>` starts the gateway in the background if it isn't already running, waits
-for Copilot to load, then runs the client wired to it. Anything after the client name is passed
-through.
-
-```sh
-cortana launch              # list clients
-cortana launch claude       # Claude Code
-cortana launch opencode     # OpenCode
-cortana launch pi           # pi
-cortana launch claude -p "explain this repo"
-cortana stop                # stop the background gateway
-```
-
-The background gateway keeps running between launches, so later clients start instantly. Its
-output goes to `~/.cortana/serve.log`. Launch uses the same `--port`/`--host` options as
-`serve`; put them before the client name.
-
-`launch pi` loads cortana's pi extension (`~/.cortana/pi-extension.js`), which registers the
-cortana provider for that run, and starts on `cortana/cortana` unless you pass `--model`.
-
-The extension also gives pi background jobs. pi's `bash` tool waits for a command to finish and
-never sees what a backgrounded one (`cmd &`, `nohup`) prints later, so a chat listener or file
-watcher could never wake the agent. `background_start` runs a command and delivers its output
-(or just its exit, with `wake: "exit"`) as messages that start a new turn; `background_stop` and
-`background_list` manage the jobs, and they end with the session.
-
 ## Install
+
+> *Note*: I **highly** suggest using `pi` for its lean system prompt - you should run into limits much less!
 
 `launch` wires a client in for one run. `install` adds cortana's models to a client's own model
 picker for good, next to whatever else it offers:
@@ -125,17 +92,13 @@ cortana install vscode      # Custom Endpoint (Messages API) in VS Code's chatLa
 cortana uninstall vscode    # remove it again
 ```
 
-Only the cortana entry is touched; comments and the rest of each file are kept. `vscode` covers
-every VS Code flavour found (Stable, Insiders, VSCodium). VS Code's Copilot agent harness lists
-these models only with `chat.agentHost.byokModels.enabled` on, which `install vscode` offers to
-set. On Windows, VS Code agents run commands in PowerShell by default; when Git for Windows is
-installed, `install vscode` offers to switch them to Git Bash
-(`terminal.integrated.agentHostProfile.windows`). Installed entries follow Copilot's model list on their own: whenever cortana reads a changed
-list, or you change the default, it rewrites them.
+## Start the Gateway
 
-An installed client doesn't start the gateway, so run `cortana serve` (or any `cortana launch`)
-first. With `CORTANA_API_KEY` set, OpenCode and pi read the key from that variable and VS Code asks for
-it once and keeps it in its secret storage; neither file holds the key.
+```sh
+cortana serve
+```
+
+An installed client doesn't start the gateway, so run `cortana serve` first.
 
 <details>
 <summary>Connecting manually</summary>
@@ -197,17 +160,6 @@ cortana models              # the models Copilot offers you; ● marks the defau
 cortana model ct-gpt-6.2-sol   # set the default (saved in ~/.cortana/config.json)
 cortana serve -m ct-gpt-6      # override for one run (or CORTANA_MODEL)
 ```
-
-Each model is an id at `/v1/models`, so clients can switch per request. Ids carry a `ct-`
-prefix and names a "CT " one (`ct-gpt-6.2-sol`, "CT GPT-6.2 Sol"), so they stay distinct from the same model
-offered by another provider in the same picker; the bare id (`gpt-6.2-sol`) is accepted too. `cortana`, and any name
-Copilot doesn't offer (such as a client's built-in Haiku id), means the default: your saved choice,
-else the first model offered. `cortana launch` and `cortana install` put every id in OpenCode's, pi's and
-VS Code's model pickers under the cortana provider. In Claude Code, `/model <id>` picks one.
-
-Copilot resets the picker in every new chat, so cortana selects the model each time it opens one. It
-never continues a chat that was started on a different model. A plan whose picker has no named
-models gets Copilot's own routing.
 
 **Reasoning effort.** Copilot has no effort control. The effort a client sends (Anthropic
 `output_config.effort` or a thinking budget, OpenAI `reasoning_effort`) is stated in words at the
@@ -294,11 +246,9 @@ longer attached. A continued chat only uploads files that are new since the last
 - Anthropic Files API references (`file_id`) can't be resolved and are replaced with a placeholder.
 - Token counts are estimates.
 - Reasoning effort is a request in the prompt, not a setting Copilot enforces.
-- Copilot's safety filter can refuse a turn; the refusal is returned as plain assistant text.
 
 ## Development
 
 UI hooks live in `src/browser/selectors.ts`. When the Copilot UI changes, run `bun run probe` to
 record the page again, update the selectors, and confirm with `bun run doctor`. Use
-`bun run limit` to re-check how much text Copilot accepts. Agent guidance is in
-[AGENTS.md](AGENTS.md).
+`bun run limit` to re-check how much text Copilot accepts.
