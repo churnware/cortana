@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { chromium, type BrowserContext, type Page } from "playwright";
@@ -15,7 +15,42 @@ export const CHANNEL = process.env.CORTANA_CHANNEL ?? "msedge";
  */
 const COOKIE_FILE = join(HOME, "cookies.json");
 
+/**
+ * A second browser on the same profile hands off to the running one and exits, which Playwright
+ * only reports as "Target page, context or browser has been closed". Detect it up front instead.
+ */
+function profileInUse(): boolean {
+  if (process.platform === "win32") {
+    // Chromium holds `lockfile` open exclusively while the profile is in use.
+    try {
+      closeSync(openSync(join(PROFILE_DIR, "lockfile"), "r+"));
+    } catch (e) {
+      return (e as NodeJS.ErrnoException).code === "EBUSY";
+    }
+    return false;
+  }
+  // POSIX: SingletonLock is a symlink to "<host>-<pid>".
+  try {
+    const pid = Number(readlinkSync(join(PROFILE_DIR, "SingletonLock")).split("-").pop());
+    if (!pid) return false;
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export class ProfileInUseError extends Error {
+  constructor() {
+    super(
+      `The browser profile ${PROFILE_DIR} is already in use - another cortana (serve, launch or login) ` +
+        "is probably running. Stop it first (`cortana stop`, or Ctrl+C in its terminal).",
+    );
+  }
+}
+
 export async function launch(opts: { headless: boolean }): Promise<BrowserContext> {
+  if (profileInUse()) throw new ProfileInUseError();
   const ctx = await chromium.launchPersistentContext(PROFILE_DIR, {
     channel: CHANNEL === "chromium" ? undefined : CHANNEL,
     headless: opts.headless,
