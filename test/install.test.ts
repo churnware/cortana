@@ -11,12 +11,18 @@ import {
   opencodeRefresh,
   opencodeRemove,
   opencodeUpsert,
+  piInstalled,
+  piProvider,
+  piRefresh,
+  piRemove,
+  piUpsert,
   vscodeIndex,
   vscodeProvider,
   vscodeRefresh,
   vscodeRemove,
   vscodeUpsert,
 } from "../src/install.ts";
+import { piArgs } from "../src/launch.ts";
 
 const MODELS = [
   { id: "cortana", name: "CT Copilot (GPT-6.2 Sol)" },
@@ -55,6 +61,43 @@ test("opencode: creates a config from nothing; refresh keeps the base URL and on
   expect(refreshed.provider.cortana.options).toEqual({ baseURL: "http://127.0.0.1:9000/v1", apiKey: "{env:CORTANA_API_KEY}" });
   expect(Object.keys(refreshed.provider.cortana.models)).toEqual(["cortana", "ct-gpt-6.2-sol"]);
   expect(opencodeRefresh('{ "model": "x" }', MODELS)).toBe('{ "model": "x" }');
+});
+
+test("pi: adds an Anthropic provider to models.json next to others, then removes only it", () => {
+  const before = `{
+  // local models
+  "providers": { "ollama": { "baseUrl": "http://localhost:11434/v1", "api": "openai-completions" } }
+}
+`;
+  const after = piUpsert(before, piProvider(MODELS, BASE, "cortana"));
+  expect(after).toContain("// local models");
+  const doc = json(after);
+  expect(doc.providers.ollama.api).toBe("openai-completions");
+  expect(doc.providers.cortana).toMatchObject({ baseUrl: BASE, api: "anthropic-messages", apiKey: "cortana" });
+  expect(doc.providers.cortana.models.map((m: any) => m.id)).toEqual(["cortana", "ct-gpt-6.2-sol"]);
+  expect(doc.providers.cortana.models[1]).toMatchObject({ name: "CT GPT-6.2 Sol", input: ["text", "image"] });
+  expect(piInstalled(after)).toBe(true);
+  expect(piUpsert(after, piProvider(MODELS, BASE, "cortana"))).toBe(after);
+
+  const removed = piRemove(after);
+  expect(piInstalled(removed)).toBe(false);
+  expect(json(removed).providers.ollama).toBeDefined();
+  expect(removed).toContain("// local models");
+});
+
+test("pi: creates models.json from nothing; refresh keeps the base URL and key", () => {
+  const fresh = piUpsert("", piProvider(MODELS.slice(0, 1), "http://127.0.0.1:9000", "$CORTANA_API_KEY"));
+  const refreshed = json(piRefresh(fresh, MODELS)).providers.cortana;
+  expect(refreshed).toMatchObject({ baseUrl: "http://127.0.0.1:9000", apiKey: "$CORTANA_API_KEY" });
+  expect(refreshed.models.map((m: any) => m.id)).toEqual(["cortana", "ct-gpt-6.2-sol"]);
+  expect(piRefresh('{ "providers": {} }', MODELS)).toBe('{ "providers": {} }');
+});
+
+test("pi: launch loads the extension and defaults to cortana's model", () => {
+  expect(piArgs([], "ext.js")).toEqual(["-e", "ext.js", "--model", "cortana/cortana"]);
+  expect(piArgs(["-p", "hi"], "ext.js")).toEqual(["-e", "ext.js", "--model", "cortana/cortana", "-p", "hi"]);
+  expect(piArgs(["--model", "cortana/ct-gpt-6.2-sol"], "ext.js")).toEqual(["-e", "ext.js", "--model", "cortana/ct-gpt-6.2-sol"]);
+  expect(piArgs(["update", "self"], "ext.js")).toEqual(["update", "self"]);
 });
 
 test("vscode: appends a Messages-API custom endpoint next to other providers, then removes only it", () => {

@@ -297,9 +297,14 @@ async function installCmd(name: string | undefined, remove: boolean) {
     say.warn(`Only the ${paint.cyan("cortana")} alias was added: run ${paint.cyan("cortana login")} to read Copilot's models.`);
   else say.info(`${known.length + 1} models added. They update on their own when Copilot's list changes.`);
   if (process.env.CORTANA_API_KEY)
-    say.info(name === "vscode" ? "VS Code asks for CORTANA_API_KEY once and keeps it in its secret storage." : "OpenCode reads the key from CORTANA_API_KEY.");
+    say.info(
+      name === "vscode"
+        ? "VS Code asks for CORTANA_API_KEY once and keeps it in its secret storage."
+        : `${name === "pi" ? "pi" : "OpenCode"} reads the key from CORTANA_API_KEY.`,
+    );
   say.info(`The client doesn't start the gateway: run ${paint.cyan("cortana serve")} (or any ${paint.cyan("cortana launch")}) first.`);
   if (name === "vscode") say.info(paint.slate("Reload VS Code if the models don't appear in the picker."));
+  if (name === "pi") say.info(paint.slate(`Pick one with ${paint.cyan("/model")} in pi, or start pi with ${paint.cyan("--model cortana/cortana")}.`));
 }
 
 async function login() {

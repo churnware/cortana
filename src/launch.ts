@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { HOME } from "./browser/context.ts";
-import { opencodeProvider } from "./install.ts";
+import { opencodeProvider, piProvider } from "./install.ts";
 import { paint, say } from "./ui.ts";
 
 export interface Gateway {
@@ -25,6 +25,29 @@ interface Client {
   env: (base: string, key: string, models: Model[]) => Record<string, string>;
   /** rewrite the user's args before running the client */
   args?: (bin: string, args: string[]) => string[];
+}
+
+/** pi's subcommands, which take none of the flags launch adds. */
+const PI_COMMANDS = new Set(["install", "remove", "uninstall", "update", "list", "config", "auth", "mcp"]);
+
+/** pi resolves `$NAME` and a leading `!command` in keys; keep a launch key literal. */
+const piLiteral = (key: string) => key.replace(/\$/g, "$$$$").replace(/^!/, "$!");
+
+/**
+ * pi reads no provider config from the environment, so launch loads this extension, which
+ * registers the provider handed over in CORTANA_PI_PROVIDER.
+ */
+function piExtension(): string {
+  const file = join(HOME, "pi-extension.js");
+  const src = `// Written by \`cortana launch pi\`: registers the cortana provider for that run.
+export default function (pi) {
+  const provider = process.env.CORTANA_PI_PROVIDER;
+  if (provider) pi.registerProvider("cortana", JSON.parse(provider));
+}
+`;
+  mkdirSync(HOME, { recursive: true });
+  if (!existsSync(file) || readFileSync(file, "utf8") !== src) writeFileSync(file, src);
+  return file;
 }
 
 export const CLIENTS: Record<string, Client> = {
@@ -58,7 +81,23 @@ export const CLIENTS: Record<string, Client> = {
       return help.includes("--standalone") ? [...sub, "--standalone", ...args.slice(sub.length)] : args;
     },
   },
+  pi: {
+    bin: "pi",
+    about: "pi, via the Anthropic API",
+    // Every model Copilot offers shows up in pi's /model picker under the cortana provider.
+    env: (base, key, models) => ({
+      CORTANA_PI_PROVIDER: JSON.stringify(piProvider(models.length ? models : [{ id: "cortana", name: "Copilot" }], base, piLiteral(key))),
+    }),
+    args: (_bin, args) => piArgs(args, piExtension()),
+  },
 };
+
+/** Load the cortana extension and start on cortana's default model unless the user picked one. */
+export function piArgs(args: string[], extension: string): string[] {
+  if (args[0] && PI_COMMANDS.has(args[0])) return args;
+  const picked = args.some((a) => a === "--model" || a.startsWith("--model=") || a === "--provider" || a.startsWith("--provider="));
+  return ["-e", extension, ...(picked ? [] : ["--model", "cortana/cortana"]), ...args];
+}
 
 const PID_FILE = join(HOME, "serve.pid");
 const LOG_FILE = join(HOME, "serve.log");

@@ -20,7 +20,7 @@ serves it as two familiar APIs:
 
 | API | Endpoint | For |
 | --- | --- | --- |
-| Anthropic Messages | `POST /v1/messages` | Claude Code |
+| Anthropic Messages | `POST /v1/messages` | Claude Code, pi, VS Code |
 | OpenAI Chat Completions | `POST /v1/chat/completions` | OpenCode, anything OpenAI-compatible |
 
 Copilot has no tool calling, so cortana *emulates* it. The first request of a task is rendered into
@@ -94,6 +94,7 @@ through.
 cortana launch              # list clients
 cortana launch claude       # Claude Code
 cortana launch opencode     # OpenCode
+cortana launch pi           # pi
 cortana launch claude -p "explain this repo"
 cortana stop                # stop the background gateway
 ```
@@ -101,6 +102,9 @@ cortana stop                # stop the background gateway
 The background gateway keeps running between launches, so later clients start instantly. Its
 output goes to `~/.cortana/serve.log`. Launch uses the same `--port`/`--host` options as
 `serve`; put them before the client name.
+
+`launch pi` loads a small extension (`~/.cortana/pi-extension.js`) that registers the cortana
+provider for that run, and starts on `cortana/cortana` unless you pass `--model`.
 
 ## Install
 
@@ -110,6 +114,7 @@ picker for good, next to whatever else it offers:
 ```sh
 cortana install             # list targets
 cortana install opencode    # provider "cortana" in ~/.config/opencode/opencode.json
+cortana install pi          # provider "cortana" in ~/.pi/agent/models.json
 cortana install vscode      # Custom Endpoint (Messages API) in VS Code's chatLanguageModels.json
 cortana uninstall vscode    # remove it again
 ```
@@ -123,7 +128,7 @@ installed, `install vscode` offers to switch them to Git Bash
 list, or you change the default, it rewrites them.
 
 An installed client doesn't start the gateway, so run `cortana serve` (or any `cortana launch`)
-first. With `CORTANA_API_KEY` set, OpenCode reads the key from that variable and VS Code asks for
+first. With `CORTANA_API_KEY` set, OpenCode and pi read the key from that variable and VS Code asks for
 it once and keeps it in its secret storage; neither file holds the key.
 
 <details>
@@ -154,6 +159,21 @@ ANTHROPIC_BASE_URL=http://127.0.0.1:4141 ANTHROPIC_AUTH_TOKEN=cortana ANTHROPIC_
 }
 ```
 
+**pi** (`~/.pi/agent/models.json`, then `pi --model cortana/cortana`)
+
+```json
+{
+  "providers": {
+    "cortana": {
+      "baseUrl": "http://127.0.0.1:4141",
+      "api": "anthropic-messages",
+      "apiKey": "cortana",
+      "models": [{ "id": "cortana", "name": "Copilot via cortana", "reasoning": true, "input": ["text", "image"] }]
+    }
+  }
+}
+```
+
 </details>
 
 ## Models
@@ -173,7 +193,7 @@ Each model is an id at `/v1/models`, so clients can switch per request. Ids carr
 prefix and names a "CT " one (`ct-gpt-6.2-sol`, "CT GPT-6.2 Sol"), so they stay distinct from the same model
 offered by another provider in the same picker; the bare id (`gpt-6.2-sol`) is accepted too. `cortana`, and any name
 Copilot doesn't offer (such as a client's built-in Haiku id), means the default: your saved choice,
-else the first model offered. `cortana launch` and `cortana install` put every id in OpenCode's and
+else the first model offered. `cortana launch` and `cortana install` put every id in OpenCode's, pi's and
 VS Code's model pickers under the cortana provider. In Claude Code, `/model <id>` picks one.
 
 Copilot resets the picker in every new chat, so cortana selects the model each time it opens one. It

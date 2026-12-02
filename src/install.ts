@@ -14,7 +14,7 @@ import type { ListedModel } from "./core/models.ts";
 
 const FORMAT: ModificationOptions = { formattingOptions: { insertSpaces: true, tabSize: 2, eol: "\n" } };
 
-/** The name every cortana entry carries, in OpenCode's provider map and VS Code's provider list. */
+/** The name every cortana entry carries, in OpenCode's and pi's provider maps and VS Code's provider list. */
 export const ENTRY = "cortana";
 
 const edit = (text: string, path: (string | number)[], value: unknown, isArrayInsertion = false) =>
@@ -47,6 +47,36 @@ export const opencodeRemove = (text: string) => (opencodeInstalled(text) ? edit(
 /** Rewrite only the model list of an installed entry. */
 export const opencodeRefresh = (text: string, models: ListedModel[]) =>
   opencodeInstalled(text) ? edit(text, ["provider", ENTRY, "models"], opencodeModels(models)) : text;
+
+// ---------------------------------------------------------------- pi
+
+/** pi's `providers.cortana` block (models.json), over the Anthropic Messages API. */
+export function piProvider(models: ListedModel[], base: string, apiKey: string) {
+  return { name: "cortana", baseUrl: base, api: "anthropic-messages", apiKey, models: piModels(models) };
+}
+
+/** pi maps its thinking levels onto Anthropic thinking budgets, which cortana reads as effort. */
+export const piModels = (models: ListedModel[]) =>
+  models.map((m) => ({
+    id: m.id,
+    name: m.name,
+    reasoning: true,
+    input: ["text", "image"],
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+    contextWindow: 128_000,
+    maxTokens: 16_000,
+  }));
+
+export function piInstalled(text: string): boolean {
+  const doc = parseJsonc(text) as { providers?: Record<string, unknown> } | undefined;
+  return !!doc?.providers?.[ENTRY];
+}
+
+export const piUpsert = (text: string, provider: unknown) => edit(text.trim() ? text : "{}", ["providers", ENTRY], provider);
+export const piRemove = (text: string) => (piInstalled(text) ? edit(text, ["providers", ENTRY], undefined) : text);
+/** Rewrite only the model list of an installed entry. */
+export const piRefresh = (text: string, models: ListedModel[]) =>
+  piInstalled(text) ? edit(text, ["providers", ENTRY, "models"], piModels(models)) : text;
 
 // ---------------------------------------------------------------- VS Code
 
@@ -161,6 +191,9 @@ export function opencodeConfigFile(): string {
   return names.map((n) => join(dir, n)).find(existsSync) ?? join(dir, names[0]!);
 }
 
+/** pi's agent directory: $PI_CODING_AGENT_DIR, else ~/.pi/agent. */
+export const piAgentDir = () => process.env.PI_CODING_AGENT_DIR || join(homedir(), ".pi", "agent");
+
 /** The User folder of every VS Code flavour installed here. */
 export function vscodeUserDirs(): string[] {
   const root =
@@ -184,6 +217,15 @@ export const TARGETS: Record<string, Target> = {
     upsert: (text, models, base, keyed) => opencodeUpsert(text, opencodeProvider(models, base, keyed ? "{env:CORTANA_API_KEY}" : "cortana")),
     remove: opencodeRemove,
     refresh: opencodeRefresh,
+  },
+  pi: {
+    about: "pi's model picker, via the Anthropic API",
+    files: () => (existsSync(piAgentDir()) || Bun.which("pi") ? [join(piAgentDir(), "models.json")] : []),
+    installed: piInstalled,
+    // pi expands $NAME in apiKey, so a gateway key stays out of the file.
+    upsert: (text, models, base, keyed) => piUpsert(text, piProvider(models, base, keyed ? "$CORTANA_API_KEY" : "cortana")),
+    remove: piRemove,
+    refresh: piRefresh,
   },
   vscode: {
     about: "VS Code chat and agents, via the Anthropic API",
