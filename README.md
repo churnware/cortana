@@ -103,8 +103,14 @@ The background gateway keeps running between launches, so later clients start in
 output goes to `~/.cortana/serve.log`. Launch uses the same `--port`/`--host` options as
 `serve`; put them before the client name.
 
-`launch pi` loads a small extension (`~/.cortana/pi-extension.js`) that registers the cortana
-provider for that run, and starts on `cortana/cortana` unless you pass `--model`.
+`launch pi` loads cortana's pi extension (`~/.cortana/pi-extension.js`), which registers the
+cortana provider for that run, and starts on `cortana/cortana` unless you pass `--model`.
+
+The extension also gives pi background jobs. pi's `bash` tool waits for a command to finish and
+never sees what a backgrounded one (`cmd &`, `nohup`) prints later, so a chat listener or file
+watcher could never wake the agent. `background_start` runs a command and delivers its output
+(or just its exit, with `wake: "exit"`) as messages that start a new turn; `background_stop` and
+`background_list` manage the jobs, and they end with the session.
 
 ## Install
 
@@ -114,7 +120,7 @@ picker for good, next to whatever else it offers:
 ```sh
 cortana install             # list targets
 cortana install opencode    # provider "cortana" in ~/.config/opencode/opencode.json
-cortana install pi          # provider "cortana" in ~/.pi/agent/models.json
+cortana install pi          # provider "cortana" in ~/.pi/agent/models.json, plus extensions/cortana.js
 cortana install vscode      # Custom Endpoint (Messages API) in VS Code's chatLanguageModels.json
 cortana uninstall vscode    # remove it again
 ```

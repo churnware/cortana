@@ -22,7 +22,11 @@ import {
   vscodeRemove,
   vscodeUpsert,
 } from "../src/install.ts";
+import { install, isInstalled, TARGETS, uninstall } from "../src/install.ts";
 import { piArgs } from "../src/launch.ts";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 const MODELS = [
   { id: "cortana", name: "CT Copilot (GPT-6.2 Sol)" },
@@ -98,6 +102,8 @@ test("pi: launch loads the extension and defaults to cortana's model", () => {
   expect(piArgs(["-p", "hi"], "ext.js")).toEqual(["-e", "ext.js", "--model", "cortana/cortana", "-p", "hi"]);
   expect(piArgs(["--model", "cortana/ct-gpt-6.2-sol"], "ext.js")).toEqual(["-e", "ext.js", "--model", "cortana/ct-gpt-6.2-sol"]);
   expect(piArgs(["update", "self"], "ext.js")).toEqual(["update", "self"]);
+  // pi already loads an installed copy; loading it again would register its tools twice.
+  expect(piArgs([], null)).toEqual(["--model", "cortana/cortana"]);
 });
 
 test("vscode: appends a Messages-API custom endpoint next to other providers, then removes only it", () => {
@@ -161,4 +167,26 @@ test("vscode: switching agents to Git Bash keeps the file", () => {
   expect((parse(out) as Record<string, unknown>)[AGENT_SHELL_SETTING]).toBe("Git Bash");
   expect(agentShellIsPowerShell(out, JSON.stringify({ defaultShell: "pwsh.exe" }))).toBe(false);
   expect(agentShellIsPowerShell(setAgentShell(""))).toBe(false);
+});
+
+test("pi: install also puts the extension in pi's extensions folder, uninstall removes it", () => {
+  const dir = mkdtempSync(join(tmpdir(), "cortana-pi-"));
+  const prev = process.env.PI_CODING_AGENT_DIR;
+  process.env.PI_CODING_AGENT_DIR = dir;
+  try {
+    const ext = join(dir, "extensions", "cortana.js");
+    const added = install(TARGETS.pi!, MODELS, BASE, false);
+    expect(added.map((r) => r.file)).toEqual([join(dir, "models.json"), ext]);
+    expect(added.every((r) => r.changed && !r.error)).toBe(true);
+    expect(readFileSync(ext, "utf8")).toContain("background_start");
+    expect(isInstalled(TARGETS.pi!)).toBe(true);
+    expect(install(TARGETS.pi!, MODELS, BASE, false).some((r) => r.changed)).toBe(false);
+    const removed = uninstall(TARGETS.pi!);
+    expect(removed.every((r) => r.changed)).toBe(true);
+    expect(existsSync(ext)).toBe(false);
+  } finally {
+    if (prev === undefined) delete process.env.PI_CODING_AGENT_DIR;
+    else process.env.PI_CODING_AGENT_DIR = prev;
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

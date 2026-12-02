@@ -6,7 +6,7 @@
  * Only the cortana entry is ever touched. Installed entries are refreshed whenever the model list
  * changes (see refreshInstalls), keeping the base URL and key they were installed with.
  */
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { applyEdits, modify, parse, type ModificationOptions } from "jsonc-parser";
@@ -179,6 +179,8 @@ export interface Target {
   upsert(text: string, models: ListedModel[], base: string, keyed: boolean): string;
   remove(text: string): string;
   refresh(text: string, models: ListedModel[]): string;
+  /** A file cortana owns outright (written whole, deleted on uninstall), installed alongside the config entry. */
+  extension?: { file(): string; source(): string };
 }
 
 const xdgConfig = () => process.env.XDG_CONFIG_HOME || join(homedir(), ".config");
@@ -193,6 +195,12 @@ export function opencodeConfigFile(): string {
 
 /** pi's agent directory: $PI_CODING_AGENT_DIR, else ~/.pi/agent. */
 export const piAgentDir = () => process.env.PI_CODING_AGENT_DIR || join(homedir(), ".pi", "agent");
+
+/** cortana's pi extension (provider hand-over and background jobs), shipped next to this file. */
+export const piExtensionSource = () => readFileSync(join(import.meta.dir, "pi-extension.js"), "utf8");
+
+/** Where `install pi` puts the extension: pi loads every extension in this folder on its own. */
+export const piInstalledExtension = () => join(piAgentDir(), "extensions", "cortana.js");
 
 /** The User folder of every VS Code flavour installed here. */
 export function vscodeUserDirs(): string[] {
@@ -226,6 +234,7 @@ export const TARGETS: Record<string, Target> = {
     upsert: (text, models, base, keyed) => piUpsert(text, piProvider(models, base, keyed ? "$CORTANA_API_KEY" : "cortana")),
     remove: piRemove,
     refresh: piRefresh,
+    extension: { file: piInstalledExtension, source: piExtensionSource },
   },
   vscode: {
     about: "VS Code chat and agents, via the Anthropic API",
@@ -265,10 +274,32 @@ function eachFile(target: Target, fn: (text: string) => string): FileResult[] {
   });
 }
 
-export const install = (t: Target, models: ListedModel[], base: string, keyed: boolean) =>
-  eachFile(t, (text) => t.upsert(text, models, base, keyed));
+/** Write the target's extension file whole, or delete it. */
+function syncExtension(t: Target, keep: boolean): FileResult[] {
+  if (!t.extension) return [];
+  const file = t.extension.file();
+  try {
+    if (!keep) {
+      const had = existsSync(file);
+      rmSync(file, { force: true });
+      return [{ file, changed: had }];
+    }
+    const next = t.extension.source();
+    if (read(file) === next) return [{ file, changed: false }];
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, next);
+    return [{ file, changed: true }];
+  } catch (e) {
+    return [{ file, changed: false, error: (e as Error).message }];
+  }
+}
 
-export const uninstall = (t: Target) => eachFile(t, (text) => (text ? t.remove(text) : text));
+export const install = (t: Target, models: ListedModel[], base: string, keyed: boolean) => [
+  ...eachFile(t, (text) => t.upsert(text, models, base, keyed)),
+  ...syncExtension(t, true),
+];
+
+export const uninstall = (t: Target) => [...eachFile(t, (text) => (text ? t.remove(text) : text)), ...syncExtension(t, false)];
 
 /** Is the target installed in any of its files? */
 export const isInstalled = (t: Target) => t.files().some((f) => existsSync(f) && t.installed(read(f)));
@@ -278,6 +309,8 @@ export function refreshInstalls(models: ListedModel[]): string[] {
   const changed: string[] = [];
   for (const t of Object.values(TARGETS)) {
     for (const r of eachFile(t, (text) => (text ? t.refresh(text, models) : text))) if (r.changed) changed.push(r.file);
+    // An update may ship a newer extension; only installed targets get it.
+    if (t.extension && isInstalled(t)) for (const r of syncExtension(t, true)) if (r.changed) changed.push(r.file);
   }
   return changed;
 }

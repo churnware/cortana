@@ -1,8 +1,8 @@
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { HOME } from "./browser/context.ts";
-import { opencodeProvider, piProvider } from "./install.ts";
+import { opencodeProvider, piExtensionSource, piInstalledExtension, piProvider } from "./install.ts";
 import { paint, say } from "./ui.ts";
 
 export interface Gateway {
@@ -34,20 +34,20 @@ const PI_COMMANDS = new Set(["install", "remove", "uninstall", "update", "list",
 const piLiteral = (key: string) => key.replace(/\$/g, "$$$$").replace(/^!/, "$!");
 
 /**
- * pi reads no provider config from the environment, so launch loads this extension, which
- * registers the provider handed over in CORTANA_PI_PROVIDER.
+ * pi reads no provider config from the environment, so launch loads cortana's extension, which
+ * registers the provider handed over in CORTANA_PI_PROVIDER (and adds background jobs). When
+ * `install pi` put it in pi's extensions folder, pi loads it already: refresh that copy and return
+ * null, since loading it twice would register its tools twice.
  */
-function piExtension(): string {
-  const file = join(HOME, "pi-extension.js");
-  const src = `// Written by \`cortana launch pi\`: registers the cortana provider for that run.
-export default function (pi) {
-  const provider = process.env.CORTANA_PI_PROVIDER;
-  if (provider) pi.registerProvider("cortana", JSON.parse(provider));
-}
-`;
-  mkdirSync(HOME, { recursive: true });
-  if (!existsSync(file) || readFileSync(file, "utf8") !== src) writeFileSync(file, src);
-  return file;
+function piExtension(): string | null {
+  const src = piExtensionSource();
+  const installed = piInstalledExtension();
+  const file = existsSync(installed) ? installed : join(HOME, "pi-extension.js");
+  if (!existsSync(file) || readFileSync(file, "utf8") !== src) {
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, src);
+  }
+  return file === installed ? null : file;
 }
 
 export const CLIENTS: Record<string, Client> = {
@@ -92,11 +92,14 @@ export const CLIENTS: Record<string, Client> = {
   },
 };
 
-/** Load the cortana extension and start on cortana's default model unless the user picked one. */
-export function piArgs(args: string[], extension: string): string[] {
+/**
+ * Load the cortana extension (unless pi loads the installed copy itself: null) and start on
+ * cortana's default model unless the user picked one.
+ */
+export function piArgs(args: string[], extension: string | null): string[] {
   if (args[0] && PI_COMMANDS.has(args[0])) return args;
   const picked = args.some((a) => a === "--model" || a.startsWith("--model=") || a === "--provider" || a.startsWith("--provider="));
-  return ["-e", extension, ...(picked ? [] : ["--model", "cortana/cortana"]), ...args];
+  return [...(extension ? ["-e", extension] : []), ...(picked ? [] : ["--model", "cortana/cortana"]), ...args];
 }
 
 const PID_FILE = join(HOME, "serve.pid");
