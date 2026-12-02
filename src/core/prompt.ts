@@ -11,12 +11,18 @@ export interface PromptOptions {
   recentTurns?: number;
   /** Total budget for the rendered prompt; oldest middle messages are elided past this. */
   maxChars?: number;
+  /** Max chars kept from a string argument of a recent past tool call (e.g. file content). */
+  maxCallArg?: number;
+  /** Same, for older past tool calls. */
+  maxOldCallArg?: number;
 }
 
 const DEFAULTS: Required<PromptOptions> = {
   maxToolDescription: 600,
   maxToolResult: 12_000,
   maxOldToolResult: 1_500,
+  maxCallArg: 2_000,
+  maxOldCallArg: 200,
   recentTurns: 6,
   maxChars: 120_000,
 };
@@ -75,6 +81,8 @@ function renderProtocol(tools: ToolDef[], choice: ToolChoice, maxDesc: number): 
     "- Keep the JSON valid: double quotes, and \\n for line breaks inside strings.",
     `- When the work is finished, or you have a question for me, just reply normally without a ${TOOL_TAG} block.`,
     "- The files are on my computer, so please use these actions rather than web search or creating documents.",
+    "- To save space, long text in your earlier actions is shortened in our history. Those actions ran with " +
+      "the full text; always send complete content in new actions, and read a file again if you need its contents.",
   ];
   return (
     section("How to ask me to run something", how.join("\n")) +
@@ -141,7 +149,9 @@ export function mergeUserRuns(messages: Message[]): Message[] {
 function renderTranscript(all: Message[], o: Required<PromptOptions>, budget: number): string {
   const messages = mergeUserRuns(all);
   const recentFrom = Math.max(0, messages.length - o.recentTurns);
-  const rendered = messages.map((m, i) => renderMessage(m, i >= recentFrom ? o.maxToolResult : o.maxOldToolResult));
+  const rendered = messages.map((m, i) =>
+    i >= recentFrom ? renderMessage(m, o.maxToolResult, o.maxCallArg) : renderMessage(m, o.maxOldToolResult, o.maxOldCallArg),
+  );
 
   let total = rendered.reduce((n, r) => n + r.length + 2, 0);
   if (total <= budget) return rendered.join("\n\n");
@@ -162,14 +172,14 @@ function renderTranscript(all: Message[], o: Required<PromptOptions>, budget: nu
   return out.join("\n\n");
 }
 
-function renderMessage(m: Message, maxResult: number): string {
+function renderMessage(m: Message, maxResult: number, maxArg: number): string {
   switch (m.role) {
     case "user":
       return `[ME]\n${m.content}`;
     case "assistant": {
       const parts = [`[YOU]`];
       if (m.content.trim()) parts.push(m.content.trim());
-      for (const c of m.toolCalls ?? []) parts.push(renderCall(c));
+      for (const c of m.toolCalls ?? []) parts.push(renderCall({ ...c, arguments: shortenArgs(c.arguments, maxArg) }));
       return parts.join("\n");
     }
     case "tool": {
@@ -177,6 +187,23 @@ function renderMessage(m: Message, maxResult: number): string {
       return `[RESULT of ${what}]\n${clipMiddle(m.content, maxResult)}\n[END RESULT]`;
     }
   }
+}
+
+/**
+ * Long string arguments of past calls (file contents, edit text) are already applied on disk;
+ * repeating them every turn would quickly exhaust the prompt budget. Keep a head and a size note.
+ */
+export function shortenArgs<T>(value: T, max: number): T {
+  if (typeof value === "string") {
+    if (value.length <= max) return value;
+    const head = value.slice(0, Math.max(0, max - 60)).trimEnd();
+    return `${head}… [${(value.length - head.length).toLocaleString("en-US")} more chars, shortened in history]` as T;
+  }
+  if (Array.isArray(value)) return value.map((v) => shortenArgs(v, max)) as T;
+  if (value && typeof value === "object") {
+    return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, shortenArgs(v, max)])) as T;
+  }
+  return value;
 }
 
 export function renderCall(c: ToolCall): string {

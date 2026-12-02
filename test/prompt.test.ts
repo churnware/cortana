@@ -1,5 +1,5 @@
-import { expect, test } from "bun:test";
-import { clipMiddle, renderPrompt, renderTool } from "../src/core/prompt.ts";
+import { describe, expect, test } from "bun:test";
+import { clipMiddle, renderPrompt, renderTool, shortenArgs } from "../src/core/prompt.ts";
 import type { ChatRequest } from "../src/core/types.ts";
 
 const base: ChatRequest = {
@@ -83,4 +83,50 @@ test("consecutive user messages are merged into one turn", () => {
   });
   expect(p).toContain("[ME]\nWhat is the version?\n\n# Environment\ncwd: /x");
   expect(p.match(/\[ME\]/g)).toHaveLength(1);
+});
+
+describe("past tool-call arguments", () => {
+  const file = "// line\n".repeat(1_000); // 8,000 chars
+  const write = (i: number) => [
+    { role: "assistant" as const, content: "", toolCalls: [{ id: `w${i}`, name: "Write", arguments: { file_path: `/p/f${i}.ts`, content: file } }] },
+    { role: "tool" as const, toolCallId: `w${i}`, toolName: "Write", content: "File created successfully" },
+  ];
+
+  test("shortenArgs keeps short values and nested structure", () => {
+    const out = shortenArgs({ path: "/a", edits: [{ old: "x".repeat(500), n: 1 }] }, 100);
+    expect(out.path).toBe("/a");
+    expect(out.edits[0]!.n).toBe(1);
+    expect(out.edits[0]!.old.length).toBeLessThan(140);
+    expect(out.edits[0]!.old).toContain("more chars, shortened in history");
+  });
+
+  test("old calls are shortened hard, recent ones lightly, paths intact", () => {
+    const messages = [{ role: "user" as const, content: "build a game" }, ...write(1), ...write(2), ...write(3), ...write(4)];
+    const p = renderPrompt({ ...base, messages }, { recentTurns: 2 });
+    expect(p).toContain('"file_path":"/p/f1.ts"');
+    expect(p).toContain('"file_path":"/p/f4.ts"');
+    expect(p).not.toContain(file);
+    expect(p.match(/shortened in history/g)!.length).toBe(4);
+    expect(p).toContain("always send complete content in new actions");
+    // The recent call (f4) keeps a ~2,000-char head; older ones ~200.
+    const kept = (path: string) => {
+      const start = p.indexOf(`"file_path":"${path}"`);
+      return p.slice(start, p.indexOf("shortened in history", start)).split("// line").length - 1;
+    };
+    expect(kept("/p/f4.ts")).toBeGreaterThan(200);
+    expect(kept("/p/f1.ts")).toBeLessThan(25);
+  });
+
+  test("a long build stays well under budget without dropping turns", () => {
+    const messages = [{ role: "user" as const, content: "build a game" }, ...Array.from({ length: 40 }, (_, i) => write(i)).flat()];
+    const p = renderPrompt({ ...base, messages });
+    expect(p).not.toContain("earlier message(s) omitted");
+    expect(p.length).toBeLessThan(40_000);
+  });
+
+  test("the call passed to the harness is not modified", () => {
+    const messages = [{ role: "user" as const, content: "go" }, ...write(1)];
+    renderPrompt({ ...base, messages }, { recentTurns: 0 });
+    expect((messages[1] as any).toolCalls[0].arguments.content).toBe(file);
+  });
 });
