@@ -4,7 +4,7 @@ import { parseArgs } from "node:util";
 import { CopilotDriver } from "./browser/copilot.ts";
 import { discoverModels } from "./browser/models.ts";
 import { cacheModels, cachedModels, loadConfig, saveConfig } from "./config.ts";
-import { AUTO_ID, type ModelInfo } from "./core/models.ts";
+import type { ModelInfo } from "./core/models.ts";
 import { CHAT_URL, HOME, LoginRequiredError, firstPage, isLoginUrl, launch, saveCookies } from "./browser/context.ts";
 import { SEL } from "./browser/selectors.ts";
 import { DEFAULT_CHAT_BUDGET, createEngine } from "./core/engine.ts";
@@ -103,40 +103,50 @@ async function launchCmd(name?: string) {
 
 const dim = (m: string) => say.log(paint.dim(m));
 
-/** The default model: --model / CORTANA_MODEL, else the saved choice, else Copilot's Auto. */
-const defaultModel = () => flags.model ?? loadConfig().model ?? AUTO_ID;
+/** The default model: --model / CORTANA_MODEL, else the saved choice (else the first one offered). */
+const savedModel = () => flags.model ?? loadConfig().model;
+const defaultModel = (models: ModelInfo[]) => {
+  const want = savedModel();
+  return models.find((m) => m.id === want)?.id ?? want ?? models[0]?.id ?? "none";
+};
 
 function engineFor(d: CopilotDriver) {
-  const cfg = loadConfig();
   return createEngine(d, {
     chatBudget: Number(flags["chat-budget"]),
-    models: { model: defaultModel(), thinkDeeperOnEffort: cfg.thinkDeeperOnEffort },
+    models: { model: savedModel() },
     log: dim,
   });
 }
 
-function printModels(models: ModelInfo[], current: string) {
+function printModels(models: ModelInfo[]) {
+  const current = defaultModel(models);
+  if (!models.length) {
+    say.warn("Copilot offers no named models on this plan; its own routing is used.");
+    return;
+  }
   say.head("models");
   for (const m of models) {
     const mark = m.id === current ? paint.mint("●") : " ";
-    const about = m.group ? `${m.group.label}${m.group.provider ? ` · ${m.group.provider}` : ""}` : (m.description ?? "");
+    const about = `${m.group.label}${m.group.provider ? ` · ${m.group.provider}` : ""}`;
     console.log(`  ${mark} ${paint.cyan(m.id.padEnd(18))} ${m.label.padEnd(16)} ${paint.dim(about)}`);
   }
   console.log();
-  if (!models.some((m) => m.id === current)) say.warn(`Default ${paint.cyan(current)} is not offered; Copilot's own default is used.`);
+  const saved = savedModel();
+  if (saved && !models.some((m) => m.id === saved))
+    say.warn(`Default ${paint.cyan(saved)} is not offered; ${paint.cyan(current)} is used instead.`);
   say.info(`Clients pick one by model id; ${paint.cyan("cortana")} means the default ${paint.dim("(●)")}.`);
   say.info(`Change the default with ${paint.cyan("cortana model <id>")}.`);
 }
 
 /** Ask which model to use by default (interactive terminals only). */
 async function chooseModel(models: ModelInfo[]): Promise<void> {
-  const current = loadConfig().model ?? AUTO_ID;
+  const current = defaultModel(models);
   if (!process.stdin.isTTY || !models.length) return;
   console.log();
   say.head("default model");
   models.forEach((m, i) => {
     const mark = m.id === current ? paint.mint(" (current)") : "";
-    console.log(`    ${paint.slate(String(i + 1).padStart(2))}  ${m.label}${m.group ? paint.dim(` · ${m.group.provider ?? m.group.label}`) : ""}${mark}`);
+    console.log(`    ${paint.slate(String(i + 1).padStart(2))}  ${m.label}${paint.dim(` · ${m.group.provider ?? m.group.label}`)}${mark}`);
   });
   const rl = createInterface({ input: process.stdin, output: process.stdout });
   const answer = (await rl.question(`
@@ -195,7 +205,7 @@ async function serve() {
   say.ok(`Online at ${paint.cyan(base)}`);
   say.kv("anthropic", `${base}/v1/messages`);
   say.kv("openai", `${base}/v1/chat/completions`);
-  say.kv("model", `${defaultModel()}${d.models().length ? paint.dim(`  (${d.models().length} offered, see /v1/models)`) : ""}`);
+  say.kv("model", d.models().length ? `${defaultModel(d.models())}${paint.dim(`  (${d.models().length} offered, see /v1/models)`)}` : paint.dim("Copilot's routing (no named models offered)"));
   if (apiKey) say.kv("auth", "CORTANA_API_KEY required");
   console.log();
   say.info(paint.slate("Waiting for requests. Ctrl+C to stop."));
@@ -232,7 +242,7 @@ async function models() {
   const d = driver();
   try {
     await d.start();
-    printModels(d.models(), defaultModel());
+    printModels(d.models());
   } finally {
     await d.stop();
   }
@@ -242,14 +252,14 @@ async function model(id?: string) {
   banner("model");
   const known = cachedModels();
   if (!id) {
-    if (known.length) printModels(known, defaultModel());
-    else say.info(`Default model: ${paint.cyan(defaultModel())}. Run ${paint.cyan("cortana models")} to see what Copilot offers.`);
+    if (known.length) printModels(known);
+    else say.info(`Default model: ${paint.cyan(savedModel() ?? "not set")}. Run ${paint.cyan("cortana models")} to see what Copilot offers.`);
     return;
   }
   const want = id.toLowerCase();
   if (known.length && !known.some((m) => m.id === want)) {
     say.error(`Copilot didn't offer ${paint.cyan(want)} last time it was checked.`);
-    printModels(known, defaultModel());
+    printModels(known);
     process.exit(2);
   }
   saveConfig({ model: want });

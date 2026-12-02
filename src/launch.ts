@@ -30,20 +30,14 @@ export const CLIENTS: Record<string, Client> = {
   claude: {
     bin: "claude",
     about: "Claude Code, via the Anthropic API",
-    // Claude Code's /model aliases map onto Copilot's modes where offered: Opus → Think deeper,
-    // Haiku (also used for background chores) → Quick response. Any id from /v1/models works too.
-    env: (base, key, models) => {
-      const has = (id: string) => (models.some((m) => m.id === id) ? id : "cortana");
-      return {
-        ANTHROPIC_BASE_URL: base,
-        ANTHROPIC_AUTH_TOKEN: key,
-        ANTHROPIC_MODEL: "cortana",
-        ANTHROPIC_DEFAULT_SONNET_MODEL: "cortana",
-        ANTHROPIC_DEFAULT_OPUS_MODEL: has("think-deeper"),
-        ANTHROPIC_DEFAULT_HAIKU_MODEL: has("quick-response"),
-        ANTHROPIC_SMALL_FAST_MODEL: has("quick-response"),
-      };
-    },
+    // Every alias uses the default model; `/model <id>` picks any id from /v1/models.
+    env: (base, key) => ({
+      ANTHROPIC_BASE_URL: base,
+      ANTHROPIC_AUTH_TOKEN: key,
+      ANTHROPIC_MODEL: "cortana",
+      ANTHROPIC_SMALL_FAST_MODEL: "cortana",
+      ANTHROPIC_DEFAULT_HAIKU_MODEL: "cortana",
+    }),
   },
   opencode: {
     bin: "opencode",

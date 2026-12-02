@@ -9,7 +9,7 @@ export interface EngineOptions {
   prompt?: PromptOptions;
   /** Chars one Copilot chat may accumulate before a fresh chat is started; 0 = never reuse. */
   chatBudget?: number;
-  /** Which Copilot model the "cortana" alias uses, and whether effort may pick Think deeper. */
+  /** Which Copilot model the "cortana" alias uses. */
   models?: ModelPolicy;
   log?: (msg: string) => void;
 }
@@ -39,7 +39,7 @@ export function createEngine(backend: ChatBackend, cfg: EngineOptions = {}): Eng
     const idPrefix = opts.idPrefix ?? "call_";
     const tools = req.toolChoice === "none" ? [] : req.tools;
     const reuse = memory.match(req);
-    const { model, why } = resolveModel(req.model, req.effort, backend.models?.() ?? [], cfg.models);
+    const { model, why } = resolveModel(req.model, backend.models?.() ?? [], cfg.models);
 
     try {
       return await backend.withChat(
@@ -89,8 +89,8 @@ export function createEngine(backend: ChatBackend, cfg: EngineOptions = {}): Eng
     const catalog: ModelInfo[] = backend.models?.() ?? [];
     const def = catalog.find((m) => m.id === cfg.models?.model);
     return [
-      { id: DEFAULT_MODEL_ID, name: `Copilot (${def?.label ?? "default"})` },
-      ...catalog.map((m) => ({ id: m.id, name: m.group ? `${m.label} (${m.group.provider ?? m.group.label})` : m.label })),
+      { id: DEFAULT_MODEL_ID, name: `Copilot (${(def ?? catalog[0])?.label ?? "default"})` },
+      ...catalog.map((m) => ({ id: m.id, name: `${m.label} (${m.group.provider ?? m.group.label})` })),
     ];
   }
 

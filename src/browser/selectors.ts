@@ -20,11 +20,9 @@ export const SEL = {
   /** Any open menu (Copilot also keeps hidden ones in the DOM). */
   openMenu: "[role=menu]:visible",
   /**
-   * Picker choices in open menus. Before a submenu is opened these are the modes (Auto, Quick response,
-   * Think deeper; testids end in Magic / Chat / Reasoning).
+   * Picker submenus (e.g. "GPT / OpenAI"); their models are radios with the same data-testid. The
+   * picker's top level holds routing modes (Auto, Quick response, Think deeper), which cortana skips.
    */
-  modelRadio: '[role=menu]:visible [role=menuitemradio][data-testid^="gptSubMenuModelTrigger-"]',
-  /** Picker submenus (e.g. "GPT / OpenAI"); their models are radios with the same data-testid. */
   modelSubmenu: '[role=menu]:visible [role=menuitem][aria-haspopup][data-testid^="gptSubMenuModelTrigger-"]',
 } as const;
 

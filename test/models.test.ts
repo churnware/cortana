@@ -8,16 +8,13 @@ import { MockBackend } from "./mock.ts";
 
 const gpt = { label: "GPT", provider: "OpenAI", testId: "gptSubMenuModelTrigger-OpenAI" };
 const CATALOG: ModelInfo[] = [
-  { id: "auto", label: "Auto", kind: "mode", testId: "gptSubMenuModelTrigger-Magic" },
-  { id: "quick-response", label: "Quick response", kind: "mode", testId: "gptSubMenuModelTrigger-Chat" },
-  { id: "think-deeper", label: "Think deeper", kind: "mode", testId: "gptSubMenuModelTrigger-Reasoning" },
-  { id: "gpt-6", label: "GPT-6", kind: "model", testId: gpt.testId, group: gpt },
-  { id: "gpt-6.2-sol", label: "GPT-6.2 Sol", kind: "model", testId: gpt.testId, group: gpt },
+  { id: "gpt-6", label: "GPT-6", testId: gpt.testId, group: gpt },
+  { id: "gpt-6.2-sol", label: "GPT-6.2 Sol", testId: gpt.testId, group: gpt },
 ];
 
 test("slugs keep version dots", () => {
   expect(slug("GPT-6.2 Sol")).toBe("gpt-6.2-sol");
-  expect(slug("Quick response")).toBe("quick-response");
+  expect(slug("Claude Sonnet 5")).toBe("claude-sonnet-5");
 });
 
 test("effort vocabularies", () => {
@@ -35,20 +32,19 @@ test("effort vocabularies", () => {
   expect(openaiToCore({ model: "m", messages: [], reasoning: { effort: "high" } }).effort).toBe("high");
 });
 
-test("explicit model ids win, even with effort", () => {
-  expect(resolveModel("gpt-6.2-sol", "high", CATALOG).model?.id).toBe("gpt-6.2-sol");
-  expect(resolveModel("GPT-6", undefined, CATALOG).model?.id).toBe("gpt-6");
+test("explicit model ids win", () => {
+  expect(resolveModel("gpt-6.2-sol", CATALOG, { model: "gpt-6" }).model?.id).toBe("gpt-6.2-sol");
+  expect(resolveModel("GPT-6", CATALOG).model?.id).toBe("gpt-6");
 });
 
-test("alias and unknown names use the default, Think deeper for medium/high effort", () => {
-  const policy = { model: "gpt-6.2-sol" };
-  expect(resolveModel("cortana", undefined, CATALOG, policy).model?.id).toBe("gpt-6.2-sol");
-  expect(resolveModel("claude-haiku-4-5", "low", CATALOG, policy).model?.id).toBe("gpt-6.2-sol");
-  expect(resolveModel("cortana", "medium", CATALOG, policy).model?.id).toBe("think-deeper");
-  expect(resolveModel("cortana", "high", CATALOG, { ...policy, thinkDeeperOnEffort: false }).model?.id).toBe("gpt-6.2-sol");
-  // a default the plan doesn't offer falls back to Auto
-  expect(resolveModel("cortana", undefined, CATALOG, { model: "gpt-9" }).model?.id).toBe("auto");
-  expect(resolveModel("cortana", "high", []).model).toBeUndefined();
+test("alias and unknown names use the default, else the first named model", () => {
+  expect(resolveModel("cortana", CATALOG, { model: "gpt-6.2-sol" }).model?.id).toBe("gpt-6.2-sol");
+  expect(resolveModel("claude-haiku-4-5", CATALOG, { model: "gpt-6.2-sol" }).model?.id).toBe("gpt-6.2-sol");
+  // routing modes are never chosen, even if asked for by name
+  expect(resolveModel("think-deeper", CATALOG, { model: "gpt-6.2-sol" }).model?.id).toBe("gpt-6.2-sol");
+  expect(resolveModel("cortana", CATALOG, { model: "gpt-9" }).model?.id).toBe("gpt-6");
+  expect(resolveModel("cortana", CATALOG).model?.id).toBe("gpt-6");
+  expect(resolveModel("cortana", []).model).toBeUndefined();
 });
 
 test("effort is stated in the opening prompt only when given", () => {
@@ -57,7 +53,7 @@ test("effort is stated in the opening prompt only when given", () => {
   expect(renderPrompt(base)).not.toContain("Effort:");
 });
 
-test("engine selects the model per chat and starts a fresh chat when it changes", async () => {
+test("engine selects the model per chat; effort never changes it; a model change starts a fresh chat", async () => {
   const backend = new MockBackend(["one", "two", "three"]);
   backend.catalog = CATALOG;
   const engine = createEngine(backend, { models: { model: "gpt-6.2-sol" } });
@@ -69,16 +65,17 @@ test("engine selects the model per chat and starts a fresh chat when it changes"
     messages,
     ...(effort ? { effort } : {}),
   });
-  await engine.complete(req([{ role: "user", content: "a" }]));
-  await engine.complete(req([{ role: "user", content: "a" }, { role: "assistant", content: "one" }, { role: "user", content: "b" }]));
-  await engine.complete(
-    req([{ role: "user", content: "a" }, { role: "assistant", content: "one" }, { role: "user", content: "b" }, { role: "assistant", content: "two" }, { role: "user", content: "c" }], "cortana", "high"),
-  );
+  const a = { role: "user" as const, content: "a" };
+  const one = { role: "assistant" as const, content: "one" };
+  const b = { role: "user" as const, content: "b" };
+  await engine.complete(req([a]));
+  await engine.complete(req([a, one, b], "cortana", "high"));
+  await engine.complete(req([a, one, b, { role: "assistant", content: "two" }, { role: "user", content: "c" }], "gpt-6"));
   expect(backend.chats.map((c) => [c.model, c.fresh])).toEqual([
     ["gpt-6.2-sol", true],
     ["gpt-6.2-sol", false],
-    ["think-deeper", true],
+    ["gpt-6", true],
   ]);
-  expect(engine.models().map((m) => m.id)).toEqual(["cortana", ...CATALOG.map((m) => m.id)]);
+  expect(engine.models().map((m) => m.id)).toEqual(["cortana", "gpt-6", "gpt-6.2-sol"]);
   expect(engine.models()[0]!.name).toBe("Copilot (GPT-6.2 Sol)");
 });

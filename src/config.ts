@@ -5,10 +5,8 @@ import type { ModelInfo } from "./core/models.ts";
 
 /** User settings in ~/.cortana/config.json. */
 export interface Config {
-  /** Copilot model id used for the "cortana" alias (see `cortana models`). Default: Copilot's Auto. */
+  /** Copilot model id used for the "cortana" alias (see `cortana models`). Default: the first one offered. */
   model?: string;
-  /** With the default model, medium/high reasoning effort selects Think deeper. Default true. */
-  thinkDeeperOnEffort?: boolean;
   /** Copilot's Work IQ (grounding in your mail, files and meetings). Default false: cortana turns it off. */
   workIq?: boolean;
 }
@@ -34,7 +32,8 @@ export function saveConfig(patch: Config): Config {
   return next;
 }
 
-export const cachedModels = (): ModelInfo[] => readJson<ModelInfo[]>(MODELS_FILE, []);
+/** Named models only (caches from older versions also held Copilot's routing modes). */
+export const cachedModels = (): ModelInfo[] => readJson<ModelInfo[]>(MODELS_FILE, []).filter((m) => m.group);
 
 export function cacheModels(models: ModelInfo[]): void {
   if (!models.length) return;

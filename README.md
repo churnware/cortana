@@ -127,36 +127,33 @@ ANTHROPIC_BASE_URL=http://127.0.0.1:4141 ANTHROPIC_AUTH_TOKEN=cortana ANTHROPIC_
 
 ## Models
 
-Copilot's model picker offers modes (**Auto**, **Quick response**, **Think deeper**) and, on some
-plans, specific models (e.g. **GPT-6.2 Sol**). What you get depends on your plan, so cortana reads the
-picker instead of hard-coding it:
+cortana always runs a named Copilot model (e.g. **GPT-6.2 Sol**). It never uses Copilot's routing
+modes (**Auto**, **Quick response**, **Think deeper**), because which model those run is opaque and
+varies from turn to turn. Which models you get depends on your plan, so cortana reads them from the
+picker instead of hard-coding them:
 
 ```sh
-cortana models              # what Copilot offers you; ● marks the default
+cortana models              # the named models Copilot offers you; ● marks the default
 cortana model gpt-6.2-sol   # set the default (saved in ~/.cortana/config.json)
-cortana serve -m think-deeper   # override for one run (or CORTANA_MODEL)
+cortana serve -m gpt-6      # override for one run (or CORTANA_MODEL)
 ```
 
-Each choice is a model id at `/v1/models`, so clients can switch per request. `cortana` means the
-default (Copilot's Auto until you pick one). `cortana launch` puts every id in OpenCode's model
-picker under the cortana provider. For Claude Code it maps `/model opus` to Think deeper, and Haiku
-(also used for background chores) to Quick response. `/model <id>` reaches any of them.
+Each model is an id at `/v1/models`, so clients can switch per request. `cortana`, and any name
+Copilot doesn't offer (such as a client's built-in Haiku id), means the default: your saved choice,
+else the first model offered. `cortana launch` puts every id in OpenCode's model picker under the
+cortana provider. In Claude Code, `/model <id>` picks one.
 
-**Reasoning effort.** Copilot has no effort control, so cortana uses what it can:
+Copilot resets the picker in every new chat, so cortana selects the model each time it opens one. It
+never continues a chat that was started on a different model. A plan whose picker has no named
+models gets Copilot's own routing.
 
-- The effort a client sends (Anthropic `output_config.effort` or a thinking budget, OpenAI
-  `reasoning_effort`) is stated in words at the start of the chat. Copilot may or may not follow it.
-- With the default model, medium or high effort selects **Think deeper** instead. Copilot's
-  choices are one radio group, so Think deeper can't be combined with a named model. A model
-  requested by id is always used as is. Turn the switch off with `"thinkDeeperOnEffort": false` in
-  `~/.cortana/config.json`.
+**Reasoning effort.** Copilot has no effort control. The effort a client sends (Anthropic
+`output_config.effort` or a thinking budget, OpenAI `reasoning_effort`) is stated in words at the
+start of the chat. Copilot may or may not follow it. Effort never changes the model.
 
 **Work IQ** is switched off: coding turns don't need answers grounded in your mail, files and
 meetings, and the extra context only gets in the way. Copilot remembers the switch, so this also
 turns it off when you use Copilot in this browser profile.
-
-Copilot resets the picker to Auto in every new chat, so cortana selects the model each time it opens
-one. It never continues a chat that was started on a different model.
 
 ## Commands
 
@@ -213,7 +210,7 @@ longer attached. A continued chat only uploads files that are new since the last
 |---|---|---|
 | **`--port`**, `CORTANA_PORT` | `4141` | |
 | **`--host`**, `CORTANA_HOST` | `127.0.0.1` | |
-| **`-m, --model`**, `CORTANA_MODEL` | saved default, else `auto` | Copilot model for the `cortana` alias; see `cortana models` |
+| **`-m, --model`**, `CORTANA_MODEL` | saved default, else the first model offered | Copilot model for the `cortana` alias; see `cortana models` |
 | **`--headed`** | off | show the browser |
 | **`--inline-limit`**, `CORTANA_INLINE_LIMIT` | `100000` | longer prompts are uploaded as a file |
 | **`--chat-budget`**, `CORTANA_CHAT_BUDGET` | `150000` | chars one Copilot chat may hold before starting fresh; `0` = always fresh |
