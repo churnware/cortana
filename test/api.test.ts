@@ -46,8 +46,8 @@ test("anthropic non-streaming tool_use", async () => {
   expect(j.content[1].input).toEqual({ city: "Oslo" });
   expect(j.content[1].id).toStartWith("toolu_");
   const prompt = backend.prompts.at(-1)!;
-  expect(prompt).toContain("[TOOL_RESULT id=toolu_1 name=get_weather]\nrain");
-  expect(prompt).toContain("[USER]\nand Oslo?");
+  expect(prompt).toContain("[RESULT of get_weather, id toolu_1]\nrain");
+  expect(prompt).toContain("[ME]\nand Oslo?");
 });
 
 test("anthropic streaming event sequence", async () => {
@@ -58,7 +58,7 @@ test("anthropic streaming event sequence", async () => {
   expect(types[0]).toBe("message_start");
   expect(types.at(-1)).toBe("message_stop");
   const text = evs.filter((e) => e.delta?.type === "text_delta").map((e) => e.delta.text).join("");
-  expect(text).toBe("Checking.\n");
+  expect(text).toBe("Checking.");
   const tool = evs.find((e) => e.type === "content_block_start" && e.content_block.type === "tool_use");
   expect(tool.index).toBe(1);
   const json = evs.find((e) => e.delta?.type === "input_json_delta");
@@ -86,7 +86,7 @@ test("openai non-streaming tool_calls", async () => {
   expect(j.choices[0].finish_reason).toBe("tool_calls");
   expect(j.choices[0].message.content).toBe("Checking.");
   expect(JSON.parse(j.choices[0].message.tool_calls[0].function.arguments)).toEqual({ city: "Oslo" });
-  expect(backend.prompts.at(-1)).toContain("[TOOL_RESULT id=call_1 name=get_weather]\nrain");
+  expect(backend.prompts.at(-1)).toContain("[RESULT of get_weather, id call_1]\nrain");
 });
 
 test("openai streaming", async () => {

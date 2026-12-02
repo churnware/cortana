@@ -1,10 +1,10 @@
 import { renderPrompt, renderRepair, type PromptOptions } from "./prompt.ts";
-import { parseReply, ProseStreamer } from "./toolparse.ts";
+import { parseReply } from "./toolparse.ts";
 import type { ChatBackend, ChatRequest, Completion } from "./types.ts";
 
 export interface CompleteOptions {
-  /** Receives prose deltas as they stream (never tool-call JSON). */
-  onText?: (delta: string) => void;
+  /** Receives the assistant prose (never tool-call JSON) once the reply is parsed. */
+  onText?: (text: string) => void;
   signal?: AbortSignal;
   /** Prefix for generated tool-call ids ("call_" for OpenAI, "toolu_" for Anthropic). */
   idPrefix?: string;
@@ -19,12 +19,7 @@ export async function complete(req: ChatRequest, backend: ChatBackend, opts: Com
   const tools = req.toolChoice === "none" ? [] : req.tools;
 
   return backend.withChat(async (chat) => {
-    const streamer = new ProseStreamer();
-    const reply = await chat.send(prompt, {
-      signal: opts.signal,
-      onText: opts.onText ? (full) => emit(streamer.push(full)) : undefined,
-    });
-    let result = parseReply(reply, tools, idPrefix);
+    let result = parseReply(await chat.send(prompt, { signal: opts.signal }), tools, idPrefix);
 
     if (result.errors.length && result.calls.length === 0 && !opts.signal?.aborted) {
       opts.log?.(`repairing tool call: ${result.errors.join("; ")}`);
@@ -32,17 +27,11 @@ export async function complete(req: ChatRequest, backend: ChatBackend, opts: Com
       if (fixed.calls.length) result = { text: result.text, calls: fixed.calls, errors: [] };
     }
 
-    // Flush prose the streamer held back (a trailing partial fence that never became a tool call).
-    if (opts.onText && !streamer.sawToolCall) emit(streamer.rest(reply));
-
+    if (result.text) opts.onText?.(result.text);
     return {
       text: result.text,
       toolCalls: result.calls,
       stopReason: result.calls.length ? "tool_use" : "end_turn",
     };
   }, opts.signal);
-
-  function emit(delta: string) {
-    if (delta) opts.onText!(delta);
-  }
 }

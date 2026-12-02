@@ -11,16 +11,16 @@ const req: ChatRequest = {
   tools: [{ name: "Bash", parameters: { type: "object", properties: { command: { type: "string" } } } }],
 };
 
-test("streams prose only and returns tool calls", async () => {
+test("emits prose only and returns tool calls", async () => {
   const b = new MockBackend(['Running it.\n```tool_call\n{"name":"Bash","arguments":{"command":"ls"}}\n```']);
   let streamed = "";
   const c = await complete(req, b, { onText: (d) => (streamed += d) });
-  expect(streamed).toBe("Running it.\n");
+  expect(streamed).toBe("Running it.");
   expect(c.stopReason).toBe("tool_use");
   expect(c.toolCalls[0]!.arguments).toEqual({ command: "ls" });
 });
 
-test("plain answer streams fully", async () => {
+test("plain answer is emitted in full", async () => {
   const b = new MockBackend(["Hello there, ``friend``"]);
   let streamed = "";
   const c = await complete(req, b, { onText: (d) => (streamed += d) });

@@ -1,7 +1,10 @@
 import type { BrowserContext, Page } from "playwright";
 import type { ChatBackend, ChatHandle } from "../core/types.ts";
-import { CHAT_URL, LoginRequiredError, firstPage, isLoginUrl, launch, saveCookies } from "./context.ts";
+import { join } from "node:path";
+import { CHAT_URL, HOME, LoginRequiredError, firstPage, isLoginUrl, launch, saveCookies } from "./context.ts";
 import { SEL } from "./selectors.ts";
+
+const DEBUG = !!process.env.CORTANA_DEBUG;
 
 export interface DriverOptions {
   headless: boolean;
@@ -99,6 +102,8 @@ export class CopilotDriver implements ChatBackend {
     this.log(`sent ${prompt.length.toLocaleString()} chars`);
 
     const timeout = this.opts.replyTimeoutMs ?? 5 * 60_000;
+    let lastDebug = 0;
+    let sawStop = false;
     let stableSince = 0;
     let lastText = "";
     while (true) {
@@ -106,21 +111,40 @@ export class CopilotDriver implements ChatBackend {
         await page.locator(SEL.stopButton).first().click({ timeout: 2_000 }).catch(() => {});
         throw o.signal.reason ?? new DOMException("aborted", "AbortError");
       }
-      if (Date.now() - t0 > timeout) throw new Error(`Copilot reply timed out after ${timeout / 1000}s`);
+      if (Date.now() - t0 > timeout) {
+        const shot = join(HOME, "timeout.png");
+        await page.screenshot({ path: shot }).catch(() => {});
+        throw new Error(`Copilot reply timed out after ${timeout / 1000}s (screenshot: ${shot})`);
+      }
+      if (DEBUG && Date.now() - lastDebug > 5_000) {
+        lastDebug = Date.now();
+        const counts = await Promise.all(
+          [SEL.copyResponse, SEL.loading, SEL.lastReply, SEL.stopButton].map((s) => page.locator(s).count()),
+        );
+        this.log(`debug copy=${counts[0]}(before ${before}) loading=${counts[1]} reply=${counts[2]} stop=${counts[3]} text=${lastText.length}`);
+        await page.screenshot({ path: join(HOME, "debug.png") }).catch(() => {});
+      }
       if (isLoginUrl(page.url())) throw new LoginRequiredError();
 
-      const done =
-        (await page.locator(SEL.copyResponse).count()) > before && (await page.locator(SEL.loading).count()) === 0;
       const text = await page.locator(SEL.lastReply).last().innerText({ timeout: 500 }).catch(() => lastText);
       if (text !== lastText) {
         lastText = text;
         stableSince = Date.now();
       }
-      if (done && Date.now() - stableSince > 600) break;
+      const stopping = (await page.locator(SEL.stopButton).count()) > 0;
+      if (stopping) sawStop = true;
+      const copied = (await page.locator(SEL.copyResponse).count()) > before;
+      const stable = Date.now() - stableSince;
+      // Normal replies get a Copy button; refusals and errors don't, so also accept
+      // "generation stopped and the text has settled".
+      if (copied && !stopping && stable > 600) break;
+      if (!stopping && sawStop && text && stable > 4_000) break;
       await page.waitForTimeout(300);
     }
 
-    const markdown = (await this.copyLastReply()) ?? lastText;
+    const hasCopy = (await page.locator(SEL.copyResponse).count()) > before;
+    const markdown = (hasCopy ? await this.copyLastReply() : null) ?? lastText;
+    if (!hasCopy) this.log(`no copy button; using page text (refusal?): ${lastText.slice(0, 80)}`);
     this.log(`reply ${markdown.length.toLocaleString()} chars in ${((Date.now() - t0) / 1000).toFixed(1)}s`);
     o.onText?.(markdown);
     if (this.ctx) await saveCookies(this.ctx).catch(() => {});

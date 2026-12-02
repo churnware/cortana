@@ -31,23 +31,23 @@ const base: ChatRequest = {
 
 test("renders protocol, tools, system, transcript and tail", () => {
   const p = renderPrompt(base);
-  expect(p).toContain("TOOL PROTOCOL");
+  expect(p).toContain("How to ask me to run something");
   expect(p).toContain("- file_path: string — Absolute path");
   expect(p).toContain("- limit?: number");
   expect(p).toContain('- mode?: "a" | "b"');
   expect(p).toContain("- opts?: { deep: boolean }");
   expect(p).toContain("Be terse.");
   expect(p).toContain('```tool_call\n{"name":"Read","arguments":{"file_path":"a.ts"}}\n```');
-  expect(p).toContain("[TOOL_RESULT id=c1 name=Read]\nexport {}\n[/TOOL_RESULT]");
-  expect(p.trimEnd().endsWith("===== END YOUR TURN =====")).toBe(true);
+  expect(p).toContain("[RESULT of Read, id c1]\nexport {}\n[END RESULT]");
+  expect(p).toContain("## Your turn");
 });
 
 test("toolChoice none drops the protocol", () => {
-  expect(renderPrompt({ ...base, toolChoice: "none" })).not.toContain("TOOL PROTOCOL");
+  expect(renderPrompt({ ...base, toolChoice: "none" })).not.toContain("How to ask me to run something");
 });
 
 test("required tool choice is stated", () => {
-  expect(renderPrompt({ ...base, toolChoice: { name: "Read" } })).toContain("MUST call the tool `Read`");
+  expect(renderPrompt({ ...base, toolChoice: { name: "Read" } })).toContain("block for `Read`");
 });
 
 test("description clipped to budget", () => {

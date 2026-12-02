@@ -81,13 +81,40 @@ export function parseReply(raw: string, tools: ToolDef[], idPrefix = "call_"): P
     calls.push({ id: newId(idPrefix), name: def.name, arguments: call.arguments });
   }
 
-  const text = (firstCallAt < 0 ? reply : reply.slice(0, firstCallAt)).trim();
+  // Copilot's "Copy" output drops code fences, leaving bare JSON. Accept unfenced objects that
+  // start a line and name a known tool with an arguments object.
+  if (calls.length === 0 && errors.length === 0) {
+    const BARE = /^[ \t]*\{/gm;
+    while ((m = BARE.exec(reply))) {
+      const objStart = m.index + m[0].length - 1;
+      const end = matchBrace(reply, objStart);
+      if (end < 0) break;
+      BARE.lastIndex = end + 1;
+      const parsed = parseLoose(reply.slice(objStart, end + 1));
+      const call = parsed.ok ? toCall(parsed.value) : null;
+      const def = call && byName.get(call.name.toLowerCase());
+      if (!call || !def || !/"(arguments|args|input|parameters)"\s*:/.test(reply.slice(objStart, end + 1))) continue;
+      firstCallAt = firstCallAt < 0 ? lineStart(reply, objStart) : firstCallAt;
+      calls.push({ id: newId(idPrefix), name: def.name, arguments: call.arguments });
+    }
+  }
+
+  const text = firstCallAt < 0 ? reply.trim() : stripLabel(reply.slice(0, firstCallAt).trim());
   return { text, calls, errors };
 
   function skipFence(s: string, from: number) {
     const close = s.indexOf(FENCE, from);
     FENCE_RE.lastIndex = close < 0 ? s.length : close + FENCE.length;
   }
+}
+
+function lineStart(s: string, i: number): number {
+  return s.lastIndexOf("\n", i - 1) + 1;
+}
+
+/** Drop a dangling fence label ("tool_call", "Plain Text") left at the end of the prose. */
+function stripLabel(text: string): string {
+  return text.replace(/(?:^|\n)(?:```)?[ \t]*(?:tool_call|tool|json|plain ?text)[ \t]*$/i, "").trimEnd();
 }
 
 function toCall(v: unknown): { name: string; arguments: Record<string, unknown> } | null {
@@ -181,49 +208,4 @@ function escapeRawNewlinesInStrings(s: string): string {
     out += c;
   }
   return out;
-}
-
-/**
- * Incremental filter for streaming: given cumulative reply snapshots, yields only prose that is
- * definitely not part of a tool call, so protocol JSON never leaks to the harness as text.
- */
-export class ProseStreamer {
-  private emitted = 0;
-  private stopped = false;
-  private static MARK = FENCE + TOOL_TAG;
-
-  /** Returns the new safe text delta for this snapshot ("" if none). */
-  push(full: string): string {
-    if (this.stopped) return "";
-    const s = full.replace(/\r\n/g, "\n");
-    const mark = s.indexOf(ProseStreamer.MARK, this.emitted);
-    let safeEnd: number;
-    if (mark >= 0) {
-      safeEnd = mark;
-      this.stopped = true;
-    } else {
-      safeEnd = s.length;
-      // Hold back a trailing partial "```tool_call" prefix.
-      for (let k = Math.min(ProseStreamer.MARK.length - 1, s.length); k > 0; k--) {
-        if (ProseStreamer.MARK.startsWith(s.slice(s.length - k))) {
-          safeEnd = s.length - k;
-          break;
-        }
-      }
-    }
-    if (safeEnd <= this.emitted) return "";
-    const delta = s.slice(this.emitted, safeEnd);
-    this.emitted = safeEnd;
-    return delta;
-  }
-
-  /** True once a tool-call fence has started; everything after it is protocol, not prose. */
-  get sawToolCall(): boolean {
-    return this.stopped;
-  }
-
-  /** Everything not yet emitted (used to flush at end of reply). */
-  rest(full: string): string {
-    return full.replace(/\r\n/g, "\n").slice(this.emitted).trimEnd();
-  }
 }

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { parseLoose, parseReply, ProseStreamer } from "../src/core/toolparse.ts";
+import { parseLoose, parseReply } from "../src/core/toolparse.ts";
 import type { ToolDef } from "../src/core/types.ts";
 
 const tools: ToolDef[] = [
@@ -78,20 +78,25 @@ test("parseLoose reports failure", () => {
   expect(parseLoose("{nope").ok).toBe(false);
 });
 
-describe("ProseStreamer", () => {
-  test("holds back a partial fence and stops at a tool call", () => {
-    const s = new ProseStreamer();
-    expect(s.push("Hello ``")).toBe("Hello ");
-    expect(s.push("Hello ```tool")).toBe("");
-    expect(s.push('Hello ```tool_call\n{"name"')).toBe("");
-    expect(s.sawToolCall).toBe(true);
+describe("unfenced calls (Copilot copy output)", () => {
+  test("bare JSON line after prose", () => {
+    const r = parseReply('I will list the files.\n\n{"name": "Bash", "arguments": {"command": "ls -la"}}\n', tools);
+    expect(r.text).toBe("I will list the files.");
+    expect(r.calls[0]!.arguments).toEqual({ command: "ls -la" });
   });
 
-  test("releases a normal code fence", () => {
-    const s = new ProseStreamer();
-    let out = s.push("x ``");
-    out += s.push("x ```py\nprint()");
-    expect(out).toBe("x ```py\nprint()");
-    expect(s.sawToolCall).toBe(false);
+  test("leftover fence label is stripped from prose", () => {
+    const r = parseReply('Checking.\ntool_call\n{"name": "Read", "arguments": {"file_path": "a"}}', tools);
+    expect(r.text).toBe("Checking.");
+    expect(r.calls).toHaveLength(1);
+  });
+
+  test("bare JSON without arguments key or with unknown name stays prose", () => {
+    expect(parseReply('{"name": "Bash"}', tools).calls).toHaveLength(0);
+    expect(parseReply('{"name": "Other", "arguments": {}}', tools).calls).toHaveLength(0);
+  });
+
+  test("prose ending in the word json is untouched when there are no calls", () => {
+    expect(parseReply("Format it as json", tools).text).toBe("Format it as json");
   });
 });

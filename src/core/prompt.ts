@@ -29,67 +29,70 @@ export function renderPrompt(req: ChatRequest, opts: PromptOptions = {}): string
   const o = { ...DEFAULTS, ...opts };
   const useTools = req.tools.length > 0 && req.toolChoice !== "none";
 
-  const head: string[] = [];
-  head.push(
-    "You are the reasoning engine behind a software-engineering agent. The agent's operator instructions, " +
-      "available tools and conversation are below. You act as the ASSISTANT in that conversation.",
-  );
+  const head: string[] = [
+    "Hi Copilot! I'm working on a software project on my computer and would like your help as my coding " +
+      "assistant. You can't reach my machine directly, so we'll work as a team: you tell me which actions to " +
+      "run, I run them and give you the results.",
+  ];
   if (useTools) head.push(renderProtocol(req.tools, req.toolChoice, o.maxToolDescription));
-  else head.push("No tools are available for this turn: answer directly.");
-  if (req.system.trim()) head.push(section("OPERATOR INSTRUCTIONS", req.system.trim()));
+  else head.push("For this message, please just answer directly.");
+  if (req.system.trim()) head.push(section("Guidelines from my coding tool", req.system.trim()));
 
   const headText = head.join("\n\n");
   const tail = renderTail(useTools, req.toolChoice);
   const budget = Math.max(2_000, o.maxChars - headText.length - tail.length);
   const transcript = renderTranscript(req.messages, o, budget);
 
-  return [headText, section("CONVERSATION", transcript), tail].join("\n\n");
+  return [headText, section("Our conversation so far", transcript), tail].join("\n\n");
 }
 
 /** Follow-up message used when the previous reply contained a malformed tool call. */
 export function renderRepair(errors: string[]): string {
   return [
-    "Your previous reply contained an invalid tool call:",
+    `Thanks! Your last ${TOOL_TAG} block didn't work:`,
     ...errors.map((e) => `- ${e}`),
-    `Re-emit the corrected ${FENCE}${TOOL_TAG} block(s) only, with valid JSON and an existing tool name.`,
+    `Could you send the corrected ${TOOL_TAG} block(s) again? Valid JSON, and one of the listed action names.`,
   ].join("\n");
 }
 
 function section(title: string, body: string): string {
-  return `===== ${title} =====\n${body}\n===== END ${title} =====`;
+  return `## ${title}\n\n${body}`;
 }
 
 function renderProtocol(tools: ToolDef[], choice: ToolChoice, maxDesc: number): string {
   const catalog = tools.map((t) => renderTool(t, maxDesc)).join("\n\n");
-  const rules = [
-    "You cannot run tools yourself; the agent runs them for you. To call a tool, write a fenced code block " +
-      `tagged \`${TOOL_TAG}\` containing exactly one JSON object:`,
+  const how = [
+    `When you'd like me to run one of the actions listed below, include a code block labelled \`${TOOL_TAG}\` ` +
+      "containing one JSON object, like this:",
     "",
     `${FENCE}${TOOL_TAG}`,
-    `{"name": "<tool name>", "arguments": {<arguments matching the tool's parameters>}}`,
+    `{"name": "<action name>", "arguments": {<the action's parameters>}}`,
     FENCE,
     "",
-    "Rules:",
-    `- You may write a short note before the calls, then any number of ${TOOL_TAG} blocks (they run in order).`,
-    "- After your last tool call, STOP. Results arrive in the next message as TOOL_RESULT entries.",
-    "- Never invent, predict or simulate tool results.",
-    '- Arguments must be strict JSON: double quotes, newlines inside strings escaped as \\n, no comments.',
-    "- When the task is done, or you need the user's input, reply in plain markdown with no tool calls.",
-    "- Do not use your own built-in capabilities (web search, file generation, code interpreter, documents). " +
-      "Only the tools listed here exist; file paths refer to the user's machine, which you reach only via tools.",
+    `- A short note before the blocks is welcome, and you can include several ${TOOL_TAG} blocks; I run them in order.`,
+    "- Please end your message after the last block and wait for me: I'll reply with the results. " +
+      "Don't guess what the results will be.",
+    "- Keep the JSON valid: double quotes, and \\n for line breaks inside strings.",
+    `- When the work is finished, or you have a question for me, just reply normally without a ${TOOL_TAG} block.`,
+    "- The files are on my computer, so please use these actions rather than web search or creating documents.",
   ];
-  return section("TOOL PROTOCOL", rules.join("\n")) + "\n\n" + section("TOOLS", catalog) + choiceLine(choice);
+  return (
+    section("How to ask me to run something", how.join("\n")) +
+    "\n\n" +
+    section("Actions I can run", catalog) +
+    choiceLine(choice)
+  );
 }
 
 function choiceLine(choice: ToolChoice): string {
-  if (choice === "required") return "\n\nFor this turn you MUST call at least one tool.";
-  if (typeof choice === "object") return `\n\nFor this turn you MUST call the tool \`${choice.name}\`.`;
+  if (choice === "required") return `\n\nThis time, please respond with at least one ${TOOL_TAG} block.`;
+  if (typeof choice === "object") return `\n\nThis time, please respond with a ${TOOL_TAG} block for \`${choice.name}\`.`;
   return "";
 }
 
 /** Compact, signature-style rendering of a tool. */
 export function renderTool(t: ToolDef, maxDesc: number): string {
-  const lines = [`## ${t.name}`];
+  const lines = [`### ${t.name}`];
   const desc = clip(firstParagraphs(t.description ?? "", maxDesc), maxDesc);
   if (desc) lines.push(desc);
   const props = t.parameters?.properties ?? {};
@@ -150,18 +153,16 @@ function renderTranscript(messages: Message[], o: Required<PromptOptions>, budge
 function renderMessage(m: Message, maxResult: number): string {
   switch (m.role) {
     case "user":
-      return `[USER]\n${m.content}`;
+      return `[ME]\n${m.content}`;
     case "assistant": {
-      const parts = [`[ASSISTANT]`];
+      const parts = [`[YOU]`];
       if (m.content.trim()) parts.push(m.content.trim());
       for (const c of m.toolCalls ?? []) parts.push(renderCall(c));
       return parts.join("\n");
     }
     case "tool": {
-      const attrs = [`id=${m.toolCallId}`, m.toolName ? `name=${m.toolName}` : "", m.isError ? "error=true" : ""]
-        .filter(Boolean)
-        .join(" ");
-      return `[TOOL_RESULT ${attrs}]\n${clipMiddle(m.content, maxResult)}\n[/TOOL_RESULT]`;
+      const what = `${m.toolName ?? "action"}, id ${m.toolCallId}${m.isError ? ", failed" : ""}`;
+      return `[RESULT of ${what}]\n${clipMiddle(m.content, maxResult)}\n[END RESULT]`;
     }
   }
 }
@@ -171,12 +172,12 @@ export function renderCall(c: ToolCall): string {
 }
 
 function renderTail(useTools: boolean, choice: ToolChoice): string {
-  const reminder = useTools
-    ? `Reply now as the ASSISTANT to the latest message. To act, emit ${FENCE}${TOOL_TAG} blocks and stop; ` +
-      "otherwise answer in plain markdown." +
-      (choice === "required" || typeof choice === "object" ? " A tool call is required this turn." : "")
-    : "Reply now as the ASSISTANT to the latest message.";
-  return section("YOUR TURN", reminder);
+  const ask = useTools
+    ? `Please reply to my latest message. If you need me to run something, use ${TOOL_TAG} blocks and stop ` +
+      "there; otherwise just answer." +
+      (choice === "required" || typeof choice === "object" ? " This time an action is needed." : "")
+    : "Please reply to my latest message.";
+  return section("Your turn", ask);
 }
 
 function firstParagraphs(s: string, max: number): string {
