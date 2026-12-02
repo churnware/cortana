@@ -12,7 +12,7 @@ import { chromium } from "playwright";
 
 process.env.FORCE_COLOR = "1";
 const ui = await import("../src/ui.ts");
-const { banner, paint, say, wordmarkPixels, ramp } = ui;
+const { banner, paint, say, wordmarkPixels, ramp, holo } = ui;
 const { CHANNEL } = await import("../src/browser/context.ts");
 
 const ROOT = join(import.meta.dir, "..");
@@ -26,20 +26,18 @@ function logo(shade = 1): string {
   const s = 12; // pixel size
   const w = px[0]!.length * s;
   const h = px.length * s;
-  const hex = (t: number) => "#" + ramp(t).map((c) => Math.round(c * shade).toString(16).padStart(2, "0")).join("");
-  const rects: string[] = [];
-  px.forEach((row, y) =>
-    row.forEach((on, x) => on && rects.push(`<rect x="${x * s}" y="${y * s}" width="${s}" height="${s}"/>`)),
-  );
+  const hex = (c: number[]) => "#" + c.map((v) => Math.round(v * shade).toString(16).padStart(2, "0")).join("");
+  // One flat fill per pixel row: the same stepped, scanlined bands as the terminal banner.
+  const rows = px.map((row, y) => {
+    const rects = row.flatMap((on, x) => (on ? [`<rect x="${x * s}" y="${y * s}" width="${s}" height="${s}"/>`] : []));
+    return `<g fill="${hex(holo(y, px.length))}">${rects.join("")}</g>`;
+  });
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="-12 -12 ${w + 24} ${h + 24}" width="${w + 24}" height="${h + 24}" role="img" aria-label="cortana">
   <defs>
-    <linearGradient id="g" x1="0" x2="${w}" y1="0" y2="0" gradientUnits="userSpaceOnUse">
-      <stop offset="0" stop-color="${hex(0)}"/><stop offset="0.5" stop-color="${hex(0.5)}"/><stop offset="1" stop-color="${hex(1)}"/>
-    </linearGradient>
     <filter id="glow" x="-10%" y="-30%" width="120%" height="160%"><feGaussianBlur stdDeviation="6"/></filter>
   </defs>
-  <g fill="url(#g)" opacity="${shade < 1 ? 0.25 : 0.45}" filter="url(#glow)">${rects.join("")}</g>
-  <g fill="url(#g)" shape-rendering="crispEdges">${rects.join("")}</g>
+  <g opacity="${shade < 1 ? 0.25 : 0.45}" filter="url(#glow)">${rows.join("")}</g>
+  <g shape-rendering="crispEdges">${rows.join("")}</g>
 </svg>
 `;
 }
@@ -136,6 +134,7 @@ const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replac
 
 function ansiToHtml(src: string): string {
   let fg = "";
+  let bg = "";
   let dimOn = false;
   let bold = false;
   let html = "";
@@ -145,7 +144,8 @@ function ansiToHtml(src: string): string {
       if (!part) continue;
       const style = [fg && `color:${fg}`, dimOn && "opacity:.55", bold && "font-weight:700"].filter(Boolean).join(";");
       // Half blocks become painted cells so the wordmark has no font seams.
-      const BG: Record<string, string> = { "█": "C", "▀": "C 50%,transparent 50%", "▄": "transparent 50%,C 50%" };
+      const back = bg || "transparent";
+      const BG: Record<string, string> = { "█": "C 50%,C 50%", "▀": `C 50%,${back} 50%`, "▄": `${back} 50%,C 50%` };
       const body = [...part]
         .map((ch) =>
           BG[ch] && fg
@@ -159,11 +159,14 @@ function ansiToHtml(src: string): string {
     const codes = (m[1] || "0").split(";").map(Number);
     for (let i = 0; i < codes.length; i++) {
       const c = codes[i]!;
-      if (c === 0) [fg, dimOn, bold] = ["", false, false];
+      if (c === 0) [fg, bg, dimOn, bold] = ["", "", false, false];
       else if (c === 1) bold = true;
       else if (c === 2) dimOn = true;
-      else if (c === 38 && codes[i + 1] === 2) {
-        fg = `rgb(${codes[i + 2]},${codes[i + 3]},${codes[i + 4]})`;
+      else if (c === 49) bg = "";
+      else if ((c === 38 || c === 48) && codes[i + 1] === 2) {
+        const rgb = `rgb(${codes[i + 2]},${codes[i + 3]},${codes[i + 4]})`;
+        if (c === 38) fg = rgb;
+        else bg = rgb;
         i += 4;
       }
     }

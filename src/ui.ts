@@ -4,13 +4,13 @@ import { VERSION, knownUpdate } from "./version.ts";
 const color = !process.env.NO_COLOR && (process.stdout.isTTY || !!process.env.FORCE_COLOR);
 
 export type RGB = [number, number, number];
-export const CYAN: RGB = [94, 234, 255];
-export const BLUE: RGB = [64, 140, 255];
-export const VIOLET: RGB = [170, 110, 255];
-const MINT: RGB = [110, 240, 180];
-const RED: RGB = [255, 110, 130];
-const AMBER: RGB = [255, 200, 90];
-const SLATE: RGB = [120, 132, 158];
+export const CYAN: RGB = [128, 214, 255];
+export const BLUE: RGB = [66, 148, 252];
+export const VIOLET: RGB = [140, 120, 255];
+const MINT: RGB = [120, 236, 220];
+const RED: RGB = [255, 110, 140];
+const AMBER: RGB = [255, 204, 120];
+const SLATE: RGB = [112, 128, 160];
 
 const fg = ([r, g, b]: RGB) => (color ? `\x1b[38;2;${r};${g};${b}m` : "");
 const RESET = color ? "\x1b[0m" : "";
@@ -51,30 +51,60 @@ export function wordmarkPixels(word = "CORTANA", gap = 2): boolean[][] {
   );
 }
 
-function lerp(a: RGB, b: RGB, t: number): RGB {
-  return [0, 1, 2].map((i) => Math.round(a[i]! + (b[i]! - a[i]!) * t)) as RGB;
+/**
+ * Hologram bands, top → bottom: an ice-white highlight cooling through cyan and blue into a
+ * deep indigo base. One flat band per pixel row, so the gradient steps rather than blends.
+ */
+const BANDS: RGB[] = [
+  [236, 250, 255],
+  [184, 236, 255],
+  [128, 214, 255],
+  [88, 184, 255],
+  [66, 148, 252],
+  [58, 114, 236],
+  [62, 86, 210],
+  [80, 66, 186],
+];
+/** Every other pixel row is dimmed to this fraction: a projector's scanlines. */
+const SCANLINE = 0.8;
+
+/** Band colour at t in [0, 1] (0 = top), quantised to the nearest band. */
+export function ramp(t: number): RGB {
+  return BANDS[Math.min(BANDS.length - 1, Math.max(0, Math.floor(t * BANDS.length)))]!;
 }
 
-/** Cyan → blue → violet, t in [0, 1]. */
-export function ramp(t: number): RGB {
-  return t < 0.5 ? lerp(CYAN, BLUE, t * 2) : lerp(BLUE, VIOLET, (t - 0.5) * 2);
+/** Colour of pixel row `y` out of `rows`: its band, darkened on scanline rows. */
+export function holo(y: number, rows: number): RGB {
+  const c = ramp(y / rows);
+  return y % 2 ? (c.map((v) => Math.round(v * SCANLINE)) as RGB) : c;
 }
+
+const bg = ([r, g, b]: RGB) => (color ? `\x1b[48;2;${r};${g};${b}m` : "");
+const BG_RESET = color ? "\x1b[49m" : "";
 
 const MARGIN = "  ";
 
-/** Wordmark lines: half-block pixels with a horizontal gradient. */
+/**
+ * Wordmark lines: two pixel rows per text line. A full cell is drawn as an upper half block
+ * whose foreground and background carry the two rows' bands, so every pixel row keeps its
+ * own step of the vertical gradient.
+ */
 function wordmark(): string[] {
   const px = wordmarkPixels();
   if (px.length % 2) px.push(px[0]!.map(() => false));
+  const rows = px.length;
   const w = px[0]!.length;
   const lines: string[] = [];
-  for (let y = 0; y < px.length; y += 2) {
+  for (let y = 0; y < rows; y += 2) {
+    const [ct, cb] = [holo(y, rows), holo(y + 1, rows)];
     let line = "";
     for (let x = 0; x < w; x++) {
       const top = px[y]![x]!;
       const bot = px[y + 1]![x]!;
-      const ch = top && bot ? "█" : top ? "▀" : bot ? "▄" : " ";
-      line += ch === " " ? ch : fg(ramp(x / (w - 1))) + ch;
+      if (top && bot) line += color ? fg(ct) + bg(cb) + "▀" + BG_RESET : "█";
+      else if (top) line += fg(ct) + "▀";
+      else if (bot) line += fg(cb) + "▄";
+      else line += " ";
     }
     lines.push(MARGIN + line + RESET);
   }
@@ -94,7 +124,7 @@ export function banner(subtitle?: string): void {
   for (const l of wordmark()) console.log(l);
   console.log();
   console.log(MARGIN + left + " ".repeat(pad) + right);
-  console.log(MARGIN + paint.dim("─".repeat(WIDTH)));
+  console.log(MARGIN + fg(BANDS[BANDS.length - 1]!) + DIM + "─".repeat(WIDTH) + RESET);
   console.log();
   const update = subtitle !== "update" && knownUpdate();
   if (update) {
