@@ -419,17 +419,29 @@ export class CopilotDriver implements ChatBackend {
 
   private async submit(): Promise<void> {
     const page = this.page!;
+    const generating = async () =>
+      (await page.locator(SEL.stopButton).count().catch(() => 0)) > 0 ||
+      (await page.locator(SEL.loading).count().catch(() => 0)) > 0;
+    // A finished chat shows no Stop button; if one is already up, it can't confirm this send.
+    const wasGenerating = await generating();
     const send = page.locator(SEL.sendButton).first();
     if (await send.isVisible().catch(() => false)) {
       await send.click();
     } else {
       await page.locator(SEL.composer).press("Enter");
     }
-    // Confirm the composer emptied; otherwise the message did not go out.
+    // Confirm the message went out: the composer emptied, or Copilot started answering. Copilot
+    // sometimes leaves the text in the composer even though it sent it (seen Dec 2026 with a
+    // message holding URLs); treating that as a failed send threw away a reply that was underway.
     const deadline = Date.now() + 10_000;
     while (Date.now() < deadline) {
       const left = await page.locator(SEL.composer).innerText().catch(() => "");
       if (!left.trim()) return;
+      if (!wasGenerating && (await generating())) {
+        this.log("composer kept the text but Copilot is answering; treating the message as sent");
+        await page.locator(SEL.composer).fill("").catch(() => {});
+        return;
+      }
       await page.waitForTimeout(200);
     }
     const labels = await page
