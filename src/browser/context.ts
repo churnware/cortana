@@ -1,3 +1,4 @@
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { chromium, type BrowserContext, type Page } from "playwright";
@@ -8,14 +9,32 @@ export const CHAT_URL = process.env.CORTANA_URL ?? "https://copilot.cloud.micros
 /** "msedge" (default, uses installed Edge), "chrome", or "chromium" (Playwright's bundled build). */
 export const CHANNEL = process.env.CORTANA_CHANNEL ?? "msedge";
 
+/**
+ * Microsoft keeps the sign-in in session cookies, which Chromium drops when the browser closes.
+ * We snapshot every cookie to disk and restore them on launch so sign-in survives restarts.
+ */
+const COOKIE_FILE = join(HOME, "cookies.json");
+
 export async function launch(opts: { headless: boolean }): Promise<BrowserContext> {
-  return chromium.launchPersistentContext(PROFILE_DIR, {
+  const ctx = await chromium.launchPersistentContext(PROFILE_DIR, {
     channel: CHANNEL === "chromium" ? undefined : CHANNEL,
     headless: opts.headless,
     viewport: { width: 1280, height: 900 },
     args: ["--disable-blink-features=AutomationControlled"],
-    permissions: ["clipboard-read", "clipboard-write"],
   });
+  if (existsSync(COOKIE_FILE)) {
+    try {
+      await ctx.addCookies(JSON.parse(readFileSync(COOKIE_FILE, "utf8")));
+    } catch {
+      // stale or malformed snapshot; a fresh login will overwrite it
+    }
+  }
+  return ctx;
+}
+
+export async function saveCookies(ctx: BrowserContext): Promise<void> {
+  mkdirSync(HOME, { recursive: true });
+  writeFileSync(COOKIE_FILE, JSON.stringify(await ctx.cookies()), { mode: 0o600 });
 }
 
 export function isLoginUrl(url: string): boolean {
