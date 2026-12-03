@@ -1,7 +1,7 @@
 import { pickAttachments } from "./attachments.ts";
 import { ChatMemory } from "./memory.ts";
 import { modelList, resolveModel, type ModelPolicy } from "./models.ts";
-import { renderDelta, renderEmptyNudge, renderPrompt, renderRepair, type PromptOptions } from "./prompt.ts";
+import { renderDelta, renderEmptyNudge, renderPrompt, renderRepair, renderRepairFailed, type PromptOptions } from "./prompt.ts";
 import { parseReply } from "./toolparse.ts";
 import { CopilotBusyError, CopilotModelLimitError, type ChatBackend, type ChatRequest, type Completion } from "./types.ts";
 
@@ -94,6 +94,13 @@ export function createEngine(backend: ChatBackend, cfg: EngineOptions = {}): Eng
             sent += repair.length;
             const fixed = parseReply(await chat.send(repair, { signal: opts.signal }), tools, idPrefix);
             if (fixed.calls.length) result = { text: result.text, calls: fixed.calls, errors: [] };
+            else if (!opts.signal?.aborted) {
+              // Never end the turn silently (or with just "I'll do X now"): say why nothing ran.
+              const errors = fixed.errors.length ? fixed.errors : result.errors;
+              log(`tool call still broken after repair: ${errors.join("; ")}`);
+              const prose = [result.text, fixed.text].filter(Boolean).join("\n\n");
+              result = { text: [prose, renderRepairFailed(errors)].filter(Boolean).join("\n\n"), calls: [], errors };
+            }
           }
 
           // An empty reply would end the harness's turn silently (agents treat it as "done").

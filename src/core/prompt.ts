@@ -76,11 +76,24 @@ export function renderDelta(delta: Message[], req: ChatRequest, opts: PromptOpti
 
 /** Follow-up message used when the previous reply contained a malformed tool call. */
 export function renderRepair(errors: string[]): string {
+  const cutOff = errors.some((e) => /unbalanced|truncated/i.test(e));
   return [
     `Thanks! Your last ${TOOL_TAG} block didn't work:`,
     ...errors.map((e) => `- ${e}`),
     `Could you send the corrected ${TOOL_TAG} block(s) again? Valid JSON, and one of the listed action names.`,
+    // Copilot caps reply length: resending the same huge call gets cut off at the same place.
+    ...(cutOff
+      ? [
+          "It looks like your reply was cut off before the block ended, probably because it was too long. " +
+            "Please split the work into smaller steps: one short action now (for example one file per write), the rest after I send the result.",
+        ]
+      : []),
   ].join("\n");
+}
+
+/** Note returned to the client when a tool call stayed broken after the repair turn. */
+export function renderRepairFailed(errors: string[]): string {
+  return `[cortana] Copilot's tool call could not be used, even after asking it to resend: ${errors.join("; ")}. Ask it to continue in smaller steps.`;
 }
 
 /** Follow-up message used when the previous reply came through empty. */

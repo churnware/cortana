@@ -48,6 +48,18 @@ test("a truncated unfenced call is repaired rather than ending the turn", async 
   expect(c.toolCalls[0]!.arguments).toEqual({ command: "ls" });
 });
 
+test("a call that stays truncated after repair ends the turn with a visible reason, never empty", async () => {
+  // pi session 2026-12-03: no prose before the cut-off call, repair cut off too → empty reply.
+  const cut = '{"name":"bash","arguments":{"command":"python - <<\'PY\'\\nprint(1)';
+  const b = new MockBackend([cut, cut]);
+  const c = await createEngine(b).complete(req);
+  expect(b.prompts[1]).toContain("smaller steps");
+  expect(c.stopReason).toBe("end_turn");
+  expect(c.toolCalls).toEqual([]);
+  expect(c.text).toContain("[cortana]");
+  expect(c.text).toContain("unbalanced");
+});
+
 test("an empty reply is asked again in the same chat", async () => {
   const b = new MockBackend(["  ", "Listener is running; nothing else to do."]);
   const c = await createEngine(b).complete(req);
