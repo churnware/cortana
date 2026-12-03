@@ -105,9 +105,24 @@ export function parseReply(raw: string, tools: ToolDef[], idPrefix = "call_"): P
     while ((m = BARE.exec(reply))) {
       const objStart = m.index + m[0].length - 1;
       const end = matchBrace(reply, objStart);
-      if (end < 0) break;
+      const known = bareCallHead(reply, objStart, byName);
+      if (end < 0) {
+        // An unfenced call that never closes (seen Dec 2026: a 29k-char bash heredoc whose last
+        // brace was lost) used to pass through as prose and end the agent's turn. Ask for it again
+        // instead of guessing the missing braces: the body may be damaged too.
+        if (known) {
+          errors.push(`${known} call was sent without a ${TOOL_TAG} block and its JSON is unbalanced (truncated?)`);
+          firstCallAt = firstCallAt < 0 ? lineStart(reply, objStart) : firstCallAt;
+        }
+        break;
+      }
       BARE.lastIndex = end + 1;
       const parsed = parseLoose(reply.slice(objStart, end + 1));
+      if (!parsed.ok && known) {
+        errors.push(`${known} call was sent without a ${TOOL_TAG} block and has invalid JSON: ${parsed.error}`);
+        firstCallAt = firstCallAt < 0 ? lineStart(reply, objStart) : firstCallAt;
+        continue;
+      }
       const call = parsed.ok ? toCall(parsed.value) : null;
       const def = call && byName.get(call.name.toLowerCase());
       if (!call || !def || !/"(arguments|args|input|parameters)"\s*:/.test(reply.slice(objStart, end + 1))) continue;
@@ -123,6 +138,17 @@ export function parseReply(raw: string, tools: ToolDef[], idPrefix = "call_"): P
     const close = s.indexOf(FENCE, from);
     FENCE_RE.lastIndex = close < 0 ? s.length : close + FENCE.length;
   }
+}
+
+/**
+ * The tool an unfenced object at s[start] opens a call to, judged from its head alone
+ * (`{"name": "bash", "arguments": {`), so that broken JSON can still be recognised; null otherwise.
+ */
+function bareCallHead(s: string, start: number, byName: Map<string, ToolDef>): string | null {
+  const head = /^\{\s*["“”](?:name|tool|tool_name)["“”]\s*:\s*["“”]([^"“”\n]{1,80})["“”]\s*,\s*["“”](?:arguments|args|input|parameters)["“”]\s*:/.exec(
+    s.slice(start, start + 200),
+  );
+  return (head && byName.get(head[1]!.toLowerCase())?.name) ?? null;
 }
 
 function lineStart(s: string, i: number): number {

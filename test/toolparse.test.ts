@@ -96,6 +96,32 @@ describe("unfenced calls (Copilot copy output)", () => {
     expect(parseReply('{"name": "Other", "arguments": {}}', tools).calls).toHaveLength(0);
   });
 
+  test("truncated bare call asks for a repair instead of passing as prose (pi session, Dec 2026)", () => {
+    // Copilot sent a long bash heredoc unfenced and the closing brace never arrived.
+    const r = parseReply(
+      'I’ll scaffold Wave 0.\n\n{"name":"bash","arguments":{"command":"python - <<\'PY\'\\nprint(1)\\nPY","timeout":60}',
+      tools,
+    );
+    expect(r.calls).toHaveLength(0);
+    expect(r.errors[0]).toContain("Bash call was sent without a tool_call block");
+    expect(r.errors[0]).toContain("unbalanced");
+    expect(r.text).toBe("I’ll scaffold Wave 0.");
+  });
+
+  test("bare call with broken JSON asks for a repair", () => {
+    const r = parseReply('Running it.\n{"name": "Bash", "arguments": {"command": ls}}', tools);
+    expect(r.calls).toHaveLength(0);
+    expect(r.errors[0]).toContain("invalid JSON");
+    expect(r.text).toBe("Running it.");
+  });
+
+  test("unbalanced bare JSON that is not a known tool call stays prose", () => {
+    const r = parseReply('Example:\n{"name": "Other", "arguments": {', tools);
+    expect(r.errors).toEqual([]);
+    expect(r.text).toContain('"Other"');
+    expect(parseReply('Config:\n{"debug": true,', tools).errors).toEqual([]);
+  });
+
   test("prose ending in the word json is untouched when there are no calls", () => {
     expect(parseReply("Format it as json", tools).text).toBe("Format it as json");
   });

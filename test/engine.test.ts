@@ -39,6 +39,15 @@ test("one repair turn in the same chat", async () => {
   expect(c.toolCalls[0]!.arguments).toEqual({ command: "pwd" });
 });
 
+test("a truncated unfenced call is repaired rather than ending the turn", async () => {
+  const b = new MockBackend(['Scaffolding now.\n\n{"name":"bash","arguments":{"command":"ls","timeout":60}', call("ls")]);
+  const c = await createEngine(b).complete(req);
+  expect(b.prompts[1]).toContain("unbalanced");
+  expect(c.text).toBe("Scaffolding now.");
+  expect(c.stopReason).toBe("tool_use");
+  expect(c.toolCalls[0]!.arguments).toEqual({ command: "ls" });
+});
+
 test("an empty reply is asked again in the same chat", async () => {
   const b = new MockBackend(["  ", "Listener is running; nothing else to do."]);
   const c = await createEngine(b).complete(req);
